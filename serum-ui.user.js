@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.163.0
+// @version      3.164.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
-// @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z wklejonej albuminy i kreatyniny w moczu (Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny” i wizyta kontrolna na karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
+// @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z wklejonej albuminy i kreatyniny w moczu (Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny” i wizyta kontrolna na karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
 // @match        https://*.serum.com.pl/*
 // @grant        GM_registerMenuCommand
 // @grant        GM_getValue
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.163.0';
+  const SCRIPT_VERSION = '3.164.0';
 
   // Uruchamia funkcję `fn` w kontekście strony (wstrzyknięty <script>), a nie
   // w kontekście, który Tampermonkey dał skryptowi. Domyślnie (bez @sandbox)
@@ -2453,6 +2453,71 @@
       ' ' + (btn.getAttribute('href') || btn.getAttribute('onclick') || '').slice(0, 60) + ')');
     btn.click();
   }
+
+  // --- „Roboczy” zostawia wizytę otwartą (3.164) ---
+  // Kod Serum (wiz-zapisz-diag 30.11.2026, serum-struktura kod-serum/wizyta-zapis-2026-11-30.txt):
+  //   <a id="wiz_p_zapisz_i_roboczy" onclick="f_wiz_kliknij_zapisz_i_roboczy()">Roboczy</a>
+  //   f_wiz_kliknij_zapisz_i_roboczy(): disable-click na Roboczy i Zamknij,
+  //     let zamknij = "T"; f_wiz_zapisz_robocze(zamknij,'N','N','P_ROBOCZY');
+  //   → wiz_zapisz("nic","N","T",zamknij,…) → wiz_zapisz_powrot: najpierw
+  //     f_wiz_odblokuj_zapis(), w case "nic": if (zamknij=="T") { uf_schowaj_div(); … }
+  // 18–19.11 „Roboczy” okna nie zamykał, 30.11 już tak — zmiana w Serum.
+  // Ta sama droga z zamknij="N" to zapis roboczy, którego Serum używa samo
+  // (zapis przed podpisem f_wiz_zapisz_robocze("N","T"), zapis automatyczny):
+  // okno zostaje, przyciski odblokowuje wiz_zapisz_powrot. Jedyna inna różnica
+  // (wiz_zapisz_powrot): przy "T" świadczenie POZ zapisuje się w pełni
+  // (wizyty_f_zapisz_swiadczenie), przy "N" roboczo i tylko gdy go jeszcze nie
+  // ma — pełny zapis robi i tak „Zamknij” (robocze="N").
+  // Podmieniamy funkcję przycisku tylko, gdy jej kod jest TYM znanym — inna
+  // wersja Serum (np. poprawiona) zostaje nietknięta, a log o tym mówi.
+  // Podmiana w capture kliknięcia, zanim zadziała onclick przycisku; bez
+  // stopPropagation, więc klik dalej chowa dymki Serum jak każdy inny.
+  function roboczyStronie() {
+    if (window.__serumUiRoboczy) return;
+    window.__serumUiRoboczy = true;
+    var ZNANY = /let\s+zamknij\s*=\s*"T"\s*;\s*f_wiz_zapisz_robocze\(\s*zamknij\s*,\s*'N'\s*,\s*'N'\s*,\s*'P_ROBOCZY'\s*\)/;
+    var zglos = function (co) {
+      try { document.dispatchEvent(new CustomEvent('serum-roboczy', { detail: co })); } catch (e) {}
+    };
+    var odrzucona = null;
+    function roboczyBezZamykania() {
+      var jq = window.jQ;
+      jq('#wiz_p_zapisz_i_roboczy').addClass('disable-click');
+      jq('#wiz_p_zapisz_i_zamknij').addClass('disable-click');
+      var p = window.f_wiz_zapisz_robocze('N', 'N', 'N', 'P_ROBOCZY');
+      if (p && typeof p.then === 'function') p.then(function (r) { zglos('wynik:' + r); });
+    }
+    document.addEventListener('click', function (e) {
+      if (!e.target || e.target.id !== 'wiz_p_zapisz_i_roboczy') return;
+      var f = window.f_wiz_kliknij_zapisz_i_roboczy;
+      if (f === roboczyBezZamykania || f === odrzucona) return;
+      if (typeof f !== 'function' || typeof window.f_wiz_zapisz_robocze !== 'function' || !window.jQ) {
+        zglos('brak funkcji Serum (f_wiz_kliknij_zapisz_i_roboczy / f_wiz_zapisz_robocze / jQ) — bez zmian');
+        return;
+      }
+      var kod = String(f);
+      if (!ZNANY.test(kod)) {
+        odrzucona = f;
+        zglos('inna wersja f_wiz_kliknij_zapisz_i_roboczy niż znana z 30.11 — działa kod Serum: ' +
+          kod.replace(/\s+/g, ' ').slice(0, 300));
+        return;
+      }
+      window.f_wiz_kliknij_zapisz_i_roboczy = roboczyBezZamykania;
+      zglos('podmieniono f_wiz_kliknij_zapisz_i_roboczy: zamknij "T" → "N" (okno zostaje)');
+    }, true);
+  }
+
+  wstrzyknijDoStrony(roboczyStronie);
+
+  document.addEventListener('serum-roboczy', (e) => {
+    const co = String(e.detail || '');
+    if (!co.startsWith('wynik:')) { dbg('modRoboczy: ' + co); return; }
+    const wynik = co.slice(6);
+    dbg('modRoboczy: zapis roboczy bez zamykania okna — ' + wynik);
+    if (wynik !== 'OK') return; // błąd zapisu Serum pokazuje samo (alert)
+    const btn = document.getElementById('wiz_p_zapisz_i_roboczy');
+    showToast('Zapisano roboczo', btn ? { anchorRect: btn.getBoundingClientRect(), durationMs: 2500 } : { durationMs: 2500 });
+  });
 
   // --- TOAST (współdzielony: „Wysłano SMS”, „Wklejono wyniki”...) ---
 
