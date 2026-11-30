@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.161.0
+// @version      3.162.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, UACR wyliczany z wklejonej albuminy i kreatyniny w moczu, auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny” i wizyta kontrolna na karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.161.0';
+  const SCRIPT_VERSION = '3.162.0';
 
   // Uruchamia funkcję `fn` w kontekście strony (wstrzyknięty <script>), a nie
   // w kontekście, który Tampermonkey dał skryptowi. Domyślnie (bez @sandbox)
@@ -1598,7 +1598,9 @@
     let el = document.getElementById(IPOM_ETYKIETA_ID);
     const w = ipomWynik;
     // Brak IPOM-ów: etykieta tylko jako sugestia (kody ICD w rozpoznaniach).
-    const kodySug = td && w && !w.ile ? ipomKodySugestii() : null;
+    // Zielona też podaje kody w dymku (prośba użytkownika 30.11.2026).
+    const kody = td && w && (!w.ile || w.zielona) ? ipomKodySugestii() : null;
+    const kodySug = w && !w.ile ? kody : null;
     if (!td || !w || (!w.ile && !kodySug.length)) {
       el?.remove();
       ipomTryb = '';
@@ -1626,7 +1628,9 @@
     const tytul = kodySug
       ? 'Warto rozważyć IPOM: pacjent nie ma jeszcze IPOM, a w rozpoznaniach (wizyta i historia) jest ' + kodySug.join(', ')
       : w.zielona
-      ? 'Można wystawić nowy IPOM: nowy rok i minęło ≥10 mies. (ostatni utworzony ' + w.ostatni + ipomZmianaOpis(w) + ')'
+      ? 'Można wystawić nowy IPOM: nowy rok i minęło ≥10 mies. (ostatni utworzony ' + w.ostatni + ipomZmianaOpis(w) + ')' +
+        (kody.length ? '\nW rozpoznaniach (wizyta i historia): ' + kody.join(', ')
+          : '\nW rozpoznaniach (wizyta i historia) brak kodów z listy IPOM')
       : w.wRoku
         ? 'IPOM w ' + w.rok + ' już był (ostatni utworzony ' + w.ostatni + ipomZmianaOpis(w) + ')'
         : 'Jeszcze nie minęło 10 mies. od ostatniego utworzenia lub modyfikacji IPOM (utworzony ' + w.ostatni + ipomZmianaOpis(w) + ')';
@@ -1643,7 +1647,8 @@
       el.style.background = kodySug ? '#000' : w.zielona ? '#d182cd' : '#39d7d7';
       el.style.color = kodySug ? '#fff' : '#000';
       el.style.animation = kodySug ? 'serum-ui-ipom-miganie 2.6s ease-in-out infinite' : '';
-      const tryb = kodySug ? 'biała (' + kodySug.join(', ') + ')' : w.zielona ? 'zielona' : 'czerwona';
+      const tryb = kodySug ? 'biała (' + kodySug.join(', ') + ')'
+        : w.zielona ? 'zielona (' + (kody.join(', ') || 'bez kodów') + ')' : 'czerwona';
       if (tryb !== ipomTryb) {
         ipomTryb = tryb;
         dbg('modIpomEtykieta: etykieta ' + tryb);
