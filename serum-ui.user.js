@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.162.0
+// @version      3.163.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
-// @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, UACR wyliczany z wklejonej albuminy i kreatyniny w moczu, auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny” i wizyta kontrolna na karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
+// @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z wklejonej albuminy i kreatyniny w moczu (Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny” i wizyta kontrolna na karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
 // @match        https://*.serum.com.pl/*
 // @grant        GM_registerMenuCommand
 // @grant        GM_getValue
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.162.0';
+  const SCRIPT_VERSION = '3.163.0';
 
   // Uruchamia funkcję `fn` w kontekście strony (wstrzyknięty <script>), a nie
   // w kontekście, który Tampermonkey dał skryptowi. Domyślnie (bez @sandbox)
@@ -3689,15 +3689,32 @@
       procDodBazowyTekst.set(opis, opis.value || '');
       opis.addEventListener('paste', () => {
         // Treść sprzed wklejenia — po niej poznamy, które wiersze są NOWE.
-        // setTimeout 0: domyślna akcja wklejenia wstawia tekst zaraz po
-        // zdarzeniu, więc w kolejnym zadaniu pole ma już nową treść, a
-        // sprawdzenie procedur (200 ms) zobaczy dopisany wiersz UACR.
-        const przed = opis.value || '';
-        setTimeout(() => uzupelnijUacr(opis, przed), 0);
+        // Samo ACR liczymy dopiero w 'input' (niżej): 'paste' leci PRZED
+        // wstawieniem tekstu. 3.161 liczyło w setTimeout(0) po 'paste' i na
+        // żywo (30.11, wklejenie z lab-to-serum) nic nie dopisało, choć ta
+        // sama treść w teście dawała wynik — test wstawiał tekst synchronicznie.
+        acrPrzedWklejeniem.set(opis, opis.value || '');
         zaplanujSprawdzenieProcedur(opis, true);
       });
       opis.addEventListener('change', () => zaplanujSprawdzenieProcedur(opis, true));
-      opis.addEventListener('input', () => zaplanujSprawdzenieProcedur(opis, false));
+      opis.addEventListener('input', (e) => {
+        // 'input' przychodzi, gdy tekst JUŻ jest w polu. inputType wklejenia
+        // (Ctrl+V i środkowy przycisk: EditAction ePaste → insertFromPaste,
+        // z Ctrl → insertFromPasteAsQuotation; upuszczenie → insertFromDrop)
+        // odróżnia je od pisania — wtedy nic nie liczymy.
+        const wklejenie = ACR_RE_WKLEJENIE.test(e.inputType || '');
+        if (wklejenie) {
+          const przed = acrPrzedWklejeniem.get(opis) ?? procDodBazowyTekst.get(opis) ?? '';
+          const zPaste = acrPrzedWklejeniem.has(opis);
+          acrPrzedWklejeniem.delete(opis);
+          // Mikrozadanie, nie wprost: execCommand wewnątrz obsługi 'input'
+          // Firefox odrzuca (false — trwa jeszcze akcja edycji), a zaraz po
+          // niej działa i Ctrl+Z zdejmuje sam wiersz ACR
+          // (test-ipom/test-wklejenie-ff.html, Firefox 160).
+          queueMicrotask(() => uzupelnijUacr(opis, przed, e.inputType + (zPaste ? '' : ', bez paste')));
+        }
+        zaplanujSprawdzenieProcedur(opis, wklejenie);
+      });
       dbg('modProceduryDodatkowe: obserwuję pole BADANIE PRZEDMIOTOWE (na start ' + (opis.value || '').length + ' znaków)');
       return;
     }
@@ -3714,14 +3731,17 @@
     if ((opis.value || '') !== procDodBazowyTekst.get(opis)) upewnijSieZeSprawdzeniZaplanowane(opis);
   }
 
-  // --- UACR wyliczany z wklejonych wyników (3.161) ---
+  // --- ACR wyliczany z wklejonych wyników (3.161, format i wyzwalacz 3.163) ---
   // lab-to-serum kopiuje wiersze „nazwa  wartość jednostka (normy)”, np.
   //   Albumina w moczu  <0.30 mg/dl (do 2.00)
-  //   Kreatynina w moczu  36.20 mg/dl (28.00 - 217.00)
+  //   Kreatynina w moczu  56.30 mg/dl (28.00 - 217.00)
   // Po wklejeniu obu do BADANIA PRZEDMIOTOWEGO dopisujemy za ich akapitem,
-  // po jednym pustym wierszu: „UACR  < 8,29 mg/g (do 30)”.
-  // UACR [mg/g] = albumina [mg/l] / kreatynina [g/l]; norma KDIGO A1 < 30.
+  // po jednym pustym wierszu, w formacie ze wzoru użytkownika (30.11.2026):
+  //   ACR < 5,33  mg/g  (< 30 mg/g)
+  // ACR [mg/g] = albumina [mg/l] / kreatynina [g/l]; norma KDIGO A1 < 30.
   // Jednostki tylko znane — inna jednostka = nic nie liczymy (log).
+  const ACR_RE_WKLEJENIE = /^insertFrom(?:Paste|Drop)/;
+  const acrPrzedWklejeniem = new WeakMap();
   const UACR_RE_ALB = /^[ \t]*(?:mikro)?albumina w moczu[ \t]+([<>]?)[ \t]*(\d+(?:[.,]\d+)?)[ \t]*(mg\/dl|mg\/l)\b/im;
   const UACR_RE_KREA = /^[ \t]*kreatynina w moczu[ \t]+([<>]?)[ \t]*(\d+(?:[.,]\d+)?)[ \t]*(mg\/dl|mmol\/l|[µμu]mol\/l)(?![\p{L}])/imu;
   const UACR_NA_MG_L = { 'mg/dl': 10, 'mg/l': 1 };
@@ -3772,19 +3792,20 @@
     if (!(albMgL >= 0) || !(kreaGL > 0)) return { pomin: 'wartości nie do policzenia' };
     const uacr = albMgL / kreaGL;
 
-    let wartosc = (a[1] ? a[1] + ' ' : '') + uacr.toFixed(2).replace('.', ',');
-    let wiersz = 'UACR  ' + wartosc + ' mg/g (do ' + UACR_NORMA + ')';
+    const wartosc = (a[1] ? a[1] + ' ' : '') + uacr.toFixed(2).replace('.', ',');
+    let wiersz = 'ACR ' + wartosc + '  mg/g  (< ' + UACR_NORMA + ' mg/g)';
     if (a[1] !== '<' && uacr >= UACR_NORMA) wiersz += UACR_ZNACZNIK;
     return { pozycja: koniec, wstaw: '\n\n' + wiersz, uacr };
   }
 
-  function uzupelnijUacr(opis, przed) {
+  function uzupelnijUacr(opis, przed, skad) {
     if (!opis?.isConnected) return;
     const tekst = opis.value || '';
-    if (tekst === przed) return;
+    if (tekst === przed) { dbg('ACR: wklejenie (' + skad + ') — treść pola bez zmian'); return; }
     const w = wyliczWstawienieUacr(tekst, przed);
-    if (!w) return;
-    if (w.pomin) { dbg('UACR: nie wyliczam — ' + w.pomin); return; }
+    // Jedna linia na wklejenie — potwierdzenie z życia, że wyzwalacz działa.
+    if (!w) { dbg('ACR: wklejenie (' + skad + ') — brak nowej pary albumina + kreatynina w moczu'); return; }
+    if (w.pomin) { dbg('ACR: nie wyliczam — ' + w.pomin); return; }
 
     const kursor = opis.selectionEnd;
     let wstawiono = false;
@@ -3800,7 +3821,7 @@
     }
     const nowyKursor = kursor > w.pozycja ? kursor + w.wstaw.length : (kursor === w.pozycja ? kursor + w.wstaw.length : kursor);
     opis.setSelectionRange(nowyKursor, nowyKursor);
-    dbg('UACR: dopisano „' + w.wstaw.trim() + '” (' + w.uacr.toFixed(3) + ' mg/g)');
+    dbg('ACR: dopisano „' + w.wstaw.trim() + '” (' + w.uacr.toFixed(3) + ' mg/g, ' + skad + ')');
   }
 
   // --- AUTO LOGIN (osobny watcher) ---
