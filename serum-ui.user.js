@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.165.0
+// @version      3.166.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny” i wizyta kontrolna na karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.165.0';
+  const SCRIPT_VERSION = '3.166.0';
 
   // Uruchamia funkcję `fn` w kontekście strony (wstrzyknięty <script>), a nie
   // w kontekście, który Tampermonkey dał skryptowi. Domyślnie (bez @sandbox)
@@ -3802,8 +3802,8 @@
   // „nazwa  wartość jednostka (normy)”, np.
   //   Albumina w moczu  <0.30 mg/dl (do 2.00)
   //   Kreatynina w moczu  56.30 mg/dl (28.00 - 217.00)
-  // Po wklejeniu obu do BADANIA PRZEDMIOTOWEGO dopisujemy za ich akapitem,
-  // po jednym pustym wierszu, w formacie ze wzoru użytkownika (30.11.2026):
+  // Po wklejeniu obu do BADANIA PRZEDMIOTOWEGO dopisujemy tuż pod nimi (3.166),
+  // z jednym pustym wierszem nad i pod, w formacie ze wzoru użytkownika (30.11.2026):
   //   ACR < 5,33  mg/g  (< 30 mg/g)
   // ACR [mg/g] = albumina [mg/l] / kreatynina [g/l]; norma KDIGO A1 < 30.
   // Jednostki tylko znane — inna jednostka = nic nie liczymy (log).
@@ -3862,7 +3862,13 @@
     const wartosc = (a[1] ? a[1] + ' ' : '') + uacr.toFixed(2).replace('.', ',');
     let wiersz = 'ACR ' + wartosc + '  mg/g  (< ' + UACR_NORMA + ' mg/g)';
     if (a[1] !== '<' && uacr >= UACR_NORMA) wiersz += UACR_ZNACZNIK;
-    return { pozycja: koniec, wstaw: '\n\n' + wiersz, uacr };
+    // 3.166: tuż pod albuminą i kreatyniną (nie na końcu akapitu, gdzie
+    // lądował za innymi wynikami), z jednym pustym wierszem nad i pod.
+    let pozycja = tekst.indexOf('\n', koniecWiersza);
+    if (pozycja < 0) pozycja = tekst.length;
+    const dalej = tekst.slice(pozycja + 1);
+    const potrzebaPustegoPod = pozycja < tekst.length && /^[ \t]*\S/.test(dalej);
+    return { pozycja, wstaw: '\n\n' + wiersz + (potrzebaPustegoPod ? '\n' : ''), uacr };
   }
 
   // Przycisk „Skopiuj ostatnie wyniki” (modLabKopiujWyniki) wstawia tekst
