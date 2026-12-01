@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.164.0
+// @version      3.165.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
-// @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z wklejonej albuminy i kreatyniny w moczu (Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny” i wizyta kontrolna na karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
+// @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny” i wizyta kontrolna na karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
 // @match        https://*.serum.com.pl/*
 // @grant        GM_registerMenuCommand
 // @grant        GM_getValue
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.164.0';
+  const SCRIPT_VERSION = '3.165.0';
 
   // Uruchamia funkcję `fn` w kontekście strony (wstrzyknięty <script>), a nie
   // w kontekście, który Tampermonkey dał skryptowi. Domyślnie (bez @sandbox)
@@ -3796,8 +3796,10 @@
     if ((opis.value || '') !== procDodBazowyTekst.get(opis)) upewnijSieZeSprawdzeniZaplanowane(opis);
   }
 
-  // --- ACR wyliczany z wklejonych wyników (3.161, format i wyzwalacz 3.163) ---
-  // lab-to-serum kopiuje wiersze „nazwa  wartość jednostka (normy)”, np.
+  // --- ACR wyliczany z wklejonych wyników (3.161, format i wyzwalacz 3.163,
+  //     przycisk „Skopiuj ostatnie wyniki” 3.165) ---
+  // lab-to-serum i nasz przycisk „Skopiuj ostatnie wyniki” dają wiersze
+  // „nazwa  wartość jednostka (normy)”, np.
   //   Albumina w moczu  <0.30 mg/dl (do 2.00)
   //   Kreatynina w moczu  56.30 mg/dl (28.00 - 217.00)
   // Po wklejeniu obu do BADANIA PRZEDMIOTOWEGO dopisujemy za ich akapitem,
@@ -3861,6 +3863,19 @@
     let wiersz = 'ACR ' + wartosc + '  mg/g  (< ' + UACR_NORMA + ' mg/g)';
     if (a[1] !== '<' && uacr >= UACR_NORMA) wiersz += UACR_ZNACZNIK;
     return { pozycja: koniec, wstaw: '\n\n' + wiersz, uacr };
+  }
+
+  // Przycisk „Skopiuj ostatnie wyniki” (modLabKopiujWyniki) wstawia tekst
+  // setterem + niezaufanym 'input' BEZ inputType — wyzwalacz z wklejenia go
+  // nie widzi (acr-wklejenie-diag 01.12.2026: 3.163–3.164 na tej drodze nic
+  // nie dopisały, a ręczne wklejenie dawało „ACR: wklejenie (insertFromPaste)”).
+  // Dlatego ACR wchodzi tam od razu do tekstu wyników: do pola i do schowka.
+  function dopiszAcrDoWynikow(text) {
+    const w = wyliczWstawienieUacr(text, '');
+    if (!w) return text;
+    if (w.pomin) { dbg('ACR: nie wyliczam — ' + w.pomin + ' (Skopiuj ostatnie wyniki)'); return text; }
+    dbg('ACR: dopisano „' + w.wstaw.trim() + '” (' + w.uacr.toFixed(3) + ' mg/g, Skopiuj ostatnie wyniki)');
+    return text.slice(0, w.pozycja) + w.wstaw + text.slice(w.pozycja);
   }
 
   function uzupelnijUacr(opis, przed, skad) {
@@ -6147,7 +6162,9 @@
       }
 
       const body = buildLabResultsBody(allRows);
-      const text = headerDate ? `${headerDate}\n\n${body}` : body;
+      // ACR z albuminy i kreatyniny w moczu — w samym tekście (3.165), bo
+      // wstawienie niżej nie jest wklejeniem i wyzwalacz z 'input' go pomija.
+      const text = dopiszAcrDoWynikow(headerDate ? `${headerDate}\n\n${body}` : body);
 
       copyTextToClipboard(text);
       dbg(
