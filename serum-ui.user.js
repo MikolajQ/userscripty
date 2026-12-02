@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.166.0
+// @version      3.167.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
-// @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny” i wizyta kontrolna na karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
+// @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny” i wizyta kontrolna na karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
 // @match        https://*.serum.com.pl/*
 // @grant        GM_registerMenuCommand
 // @grant        GM_getValue
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.166.0';
+  const SCRIPT_VERSION = '3.167.0';
 
   // Uruchamia funkcję `fn` w kontekście strony (wstrzyknięty <script>), a nie
   // w kontekście, który Tampermonkey dał skryptowi. Domyślnie (bez @sandbox)
@@ -3814,6 +3814,11 @@
   const UACR_NA_MG_L = { 'mg/dl': 10, 'mg/l': 1 };
   const UACR_NA_G_L = { 'mg/dl': 0.01, 'mmol/l': 0.11312, 'µmol/l': 0.00011312 };
   const UACR_RE_WIERSZ_ACR = /^[ \t]*u?acr(?![\p{L}\d])/imu;
+  // 3.167: ACR wyliczony już przez laboratorium — gdziekolwiek we wklejonych
+  // wynikach (nie tylko na początku wiersza przy albuminie), pod dowolną
+  // z nazw: „ACR”/„UACR” jako osobny wyraz, „albumina/kreatynina”,
+  // „alb/krea”, „wskaźnik albumin…”. Wtedy nic nie liczymy ani nie dopisujemy.
+  const UACR_RE_LAB_ACR = /(?<![\p{L}\d])u?acr(?![\p{L}\d])|albumin\p{L}*[ \t]*\/[ \t]*kreatynin|(?<![\p{L}])alb\.?[ \t]*\/[ \t]*krea|wskaźnik[ \t]+albumin/iu;
   const UACR_NORMA = 30;
   const UACR_ZNACZNIK = ' <<-------'; // jak outOfRangeMarker w lab-to-serum
 
@@ -3822,12 +3827,25 @@
   }
 
   // Czysta funkcja: zwraca { pozycja, wstaw } albo { pomin: powód } / null.
+  // Fragment tekstu dodany względem `przed` (wspólny początek i koniec obcięte).
+  function uacrNowyFragment(tekst, przed) {
+    let p = 0;
+    const max = Math.min(tekst.length, przed.length);
+    while (p < max && tekst[p] === przed[p]) p++;
+    let k = 0;
+    while (k < max - p && tekst[tekst.length - 1 - k] === przed[przed.length - 1 - k]) k++;
+    return tekst.slice(p, tekst.length - k);
+  }
+
   function wyliczWstawienieUacr(tekst, przed) {
     const a = UACR_RE_ALB.exec(tekst);
     const k = UACR_RE_KREA.exec(tekst);
     if (!a || !k) return null;
     // Tylko świeżo wklejone wyniki — nie stare wiersze zastane w polu.
     if (przed.includes(a[0].trim()) && przed.includes(k[0].trim())) return null;
+    // Laboratorium samo podało ACR we wklejonych wynikach — nie liczymy.
+    const lab = UACR_RE_LAB_ACR.exec(przed ? uacrNowyFragment(tekst, przed) : tekst);
+    if (lab) return { pomin: 'ACR już wyliczony w wynikach („' + lab[0] + '”)' };
 
     // Akapit (wiersze bez pustego między nimi) z oboma wynikami.
     const poczatek = Math.min(a.index, k.index);
