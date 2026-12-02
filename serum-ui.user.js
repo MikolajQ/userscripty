@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.167.0
+// @version      3.168.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny” i wizyta kontrolna na karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.167.0';
+  const SCRIPT_VERSION = '3.168.0';
 
   // Uruchamia funkcję `fn` w kontekście strony (wstrzyknięty <script>), a nie
   // w kontekście, który Tampermonkey dał skryptowi. Domyślnie (bez @sandbox)
@@ -3826,32 +3826,86 @@
     return parseFloat(s.replace(',', '.'));
   }
 
-  // Czysta funkcja: zwraca { pozycja, wstaw } albo { pomin: powód } / null.
-  // Fragment tekstu dodany względem `przed` (wspólny początek i koniec obcięte).
-  function uacrNowyFragment(tekst, przed) {
+  // Zakres { od, do: doK } fragmentu dodanego do `tekst` względem `przed`
+  // (wspólny początek i koniec obcięte).
+  function uacrZakresNowego(tekst, przed) {
     let p = 0;
     const max = Math.min(tekst.length, przed.length);
     while (p < max && tekst[p] === przed[p]) p++;
     let k = 0;
     while (k < max - p && tekst[tekst.length - 1 - k] === przed[przed.length - 1 - k]) k++;
-    return tekst.slice(p, tekst.length - k);
+    return { od: p, doK: tekst.length - k };
   }
 
+  // 3.168: wiersz ACR z laboratorium (laboratorium podaje go NAD albuminą
+  // i kreatyniną — zrzut 02.12.2026: „ACR wskaźnik albumina/kreatynina …”,
+  // „Albumina w moczu …”, „Kreatynina w moczu …”, dalej inne wyniki) trafia
+  // tam, gdzie nasz wyliczony ACR (3.166): tuż pod albuminą i kreatyniną,
+  // z jednym pustym wierszem nad i pod. Tylko gdy jest jedynym takim wierszem
+  // w ich akapicie i należy do świeżo wklejonego fragmentu; inaczej (osobny
+  // akapit, kilka wierszy) zostaje, jak był. Zwraca podmianę całego akapitu.
+  function przeniesAcrLab(tekst, a, k, nowe, lab) {
+    let od = tekst.lastIndexOf('\n', Math.min(a.index, k.index) - 1) + 1;
+    while (od > 0) {
+      const pop = tekst.lastIndexOf('\n', od - 2) + 1;
+      if (!tekst.slice(pop, od - 1).trim()) break;
+      od = pop;
+    }
+    let doK = tekst.indexOf('\n', Math.max(a.index + a[0].length, k.index + k[0].length));
+    if (doK < 0) doK = tekst.length;
+    while (doK < tekst.length) {
+      const nast = tekst.indexOf('\n', doK + 1);
+      if (!tekst.slice(doK + 1, nast < 0 ? tekst.length : nast).trim()) break;
+      doK = nast < 0 ? tekst.length : nast;
+    }
+    const wiersze = tekst.slice(od, doK).split('\n');
+    const nrWiersza = (poz) => tekst.slice(od, poz).split('\n').length - 1;
+    const iA = nrWiersza(a.index);
+    const iK = nrWiersza(k.index);
+    const iAcr = [];
+    for (let i = 0; i < wiersze.length; i++) {
+      if (i !== iA && i !== iK && UACR_RE_LAB_ACR.test(wiersze[i])) iAcr.push(i);
+    }
+    const juz = 'ACR już wyliczony w wynikach („' + lab + '”';
+    if (iAcr.length !== 1) return { pomin: juz + (iAcr.length ? ', ' + iAcr.length + ' wiersze z ACR przy albuminie' : ', poza akapitem albuminy i kreatyniny') + ')' };
+    const i = iAcr[0];
+    let startAcr = od;
+    for (let j = 0; j < i; j++) startAcr += wiersze[j].length + 1;
+    if (startAcr < nowe.od || startAcr + wiersze[i].length > nowe.doK) return { pomin: juz + ', wiersz ACR sprzed wklejenia)' };
+    const reszta = wiersze.slice();
+    reszta.splice(i, 1);
+    const ostatni = Math.max(iA, iK) - (Math.max(iA, iK) > i ? 1 : 0);
+    const nad = reszta.slice(0, ostatni + 1).join('\n');
+    const pod = reszta.slice(ostatni + 1).join('\n');
+    const wstaw = nad + '\n\n' + wiersze[i] + (pod ? '\n\n' + pod : '');
+    if (wstaw === wiersze.join('\n')) return { pomin: juz + ', już pod albuminą i kreatyniną)' };
+    return { od, doK, wstaw, przeniesiono: lab };
+  }
+
+  // Czysta funkcja: zwraca { od, doK, wstaw } (podmiana tekst[od, doK) na
+  // wstaw; dopisanie ma od = doK) albo { pomin: powód } / null.
   function wyliczWstawienieUacr(tekst, przed) {
     const a = UACR_RE_ALB.exec(tekst);
     const k = UACR_RE_KREA.exec(tekst);
     if (!a || !k) return null;
     // Tylko świeżo wklejone wyniki — nie stare wiersze zastane w polu.
     if (przed.includes(a[0].trim()) && przed.includes(k[0].trim())) return null;
-    // Laboratorium samo podało ACR we wklejonych wynikach — nie liczymy.
-    const lab = UACR_RE_LAB_ACR.exec(przed ? uacrNowyFragment(tekst, przed) : tekst);
-    if (lab) return { pomin: 'ACR już wyliczony w wynikach („' + lab[0] + '”)' };
 
     // Akapit (wiersze bez pustego między nimi) z oboma wynikami.
     const poczatek = Math.min(a.index, k.index);
     const koniecWiersza = Math.max(a.index + a[0].length, k.index + k[0].length);
     const miedzy = tekst.slice(poczatek, koniecWiersza);
-    if (/\n[ \t]*\n/.test(miedzy)) return { pomin: 'albumina i kreatynina w różnych akapitach' };
+    const rozneAkapity = /\n[ \t]*\n/.test(miedzy);
+
+    // Laboratorium samo podało ACR we wklejonych wynikach — nie liczymy,
+    // najwyżej przenosimy jego wiersz pod albuminę i kreatyninę (3.168).
+    const nowe = przed ? uacrZakresNowego(tekst, przed) : { od: 0, doK: tekst.length };
+    const lab = UACR_RE_LAB_ACR.exec(tekst.slice(nowe.od, nowe.doK));
+    if (lab) {
+      if (rozneAkapity) return { pomin: 'ACR już wyliczony w wynikach („' + lab[0] + '”)' };
+      return przeniesAcrLab(tekst, a, k, nowe, lab[0]);
+    }
+    if (rozneAkapity) return { pomin: 'albumina i kreatynina w różnych akapitach' };
     let koniec = tekst.indexOf('\n', koniecWiersza);
     if (koniec < 0) koniec = tekst.length;
     // Rozciągnij do końca akapitu (kolejne niepuste wiersze).
@@ -3886,7 +3940,13 @@
     if (pozycja < 0) pozycja = tekst.length;
     const dalej = tekst.slice(pozycja + 1);
     const potrzebaPustegoPod = pozycja < tekst.length && /^[ \t]*\S/.test(dalej);
-    return { pozycja, wstaw: '\n\n' + wiersz + (potrzebaPustegoPod ? '\n' : ''), uacr };
+    return { od: pozycja, doK: pozycja, wstaw: '\n\n' + wiersz + (potrzebaPustegoPod ? '\n' : ''), uacr };
+  }
+
+  function uacrOpisZmiany(w) {
+    return w.przeniesiono
+      ? 'przeniesiono wiersz ACR z laboratorium („' + w.przeniesiono + '”) pod albuminę i kreatyninę'
+      : 'dopisano „' + w.wstaw.trim() + '” (' + w.uacr.toFixed(3) + ' mg/g)';
   }
 
   // Przycisk „Skopiuj ostatnie wyniki” (modLabKopiujWyniki) wstawia tekst
@@ -3898,8 +3958,8 @@
     const w = wyliczWstawienieUacr(text, '');
     if (!w) return text;
     if (w.pomin) { dbg('ACR: nie wyliczam — ' + w.pomin + ' (Skopiuj ostatnie wyniki)'); return text; }
-    dbg('ACR: dopisano „' + w.wstaw.trim() + '” (' + w.uacr.toFixed(3) + ' mg/g, Skopiuj ostatnie wyniki)');
-    return text.slice(0, w.pozycja) + w.wstaw + text.slice(w.pozycja);
+    dbg('ACR: ' + uacrOpisZmiany(w) + ' (Skopiuj ostatnie wyniki)');
+    return text.slice(0, w.od) + w.wstaw + text.slice(w.doK);
   }
 
   function uzupelnijUacr(opis, przed, skad) {
@@ -3913,19 +3973,20 @@
 
     const kursor = opis.selectionEnd;
     let wstawiono = false;
-    // execCommand zachowuje cofanie (Ctrl+Z) i sam wysyła 'input'.
+    // execCommand zachowuje cofanie (Ctrl+Z, jeden krok) i sam wysyła 'input';
+    // przy przeniesieniu (3.168) podmienia zaznaczony akapit.
     if (document.activeElement === opis) {
-      opis.setSelectionRange(w.pozycja, w.pozycja);
+      opis.setSelectionRange(w.od, w.doK);
       try { wstawiono = document.execCommand('insertText', false, w.wstaw); } catch (_) {}
     }
     if (!wstawiono || opis.value === tekst) {
       opis.value = tekst;
-      opis.setRangeText(w.wstaw, w.pozycja, w.pozycja, 'end');
+      opis.setRangeText(w.wstaw, w.od, w.doK, 'end');
       opis.dispatchEvent(new Event('input', { bubbles: true }));
     }
-    const nowyKursor = kursor > w.pozycja ? kursor + w.wstaw.length : (kursor === w.pozycja ? kursor + w.wstaw.length : kursor);
+    const nowyKursor = kursor >= w.doK ? kursor + w.wstaw.length - (w.doK - w.od) : (kursor > w.od ? w.od + w.wstaw.length : kursor);
     opis.setSelectionRange(nowyKursor, nowyKursor);
-    dbg('ACR: dopisano „' + w.wstaw.trim() + '” (' + w.uacr.toFixed(3) + ' mg/g, ' + skad + ')');
+    dbg('ACR: ' + uacrOpisZmiany(w) + ' (' + skad + ')');
   }
 
   // --- AUTO LOGIN (osobny watcher) ---
