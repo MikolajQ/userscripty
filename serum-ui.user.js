@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.169.0
+// @version      3.170.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny” i wizyta kontrolna na karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.169.0';
+  const SCRIPT_VERSION = '3.170.0';
 
   // Uruchamia funkcję `fn` w kontekście strony (wstrzyknięty <script>), a nie
   // w kontekście, który Tampermonkey dał skryptowi. Domyślnie (bez @sandbox)
@@ -1911,6 +1911,228 @@
     const opcje = { durationMs: rodzaj === 'B|' ? 6000 : 3500 };
     if (b?.isConnected) opcje.anchorRect = b.getBoundingClientRect();
     showToast(rodzaj === 'B|' ? 'Wywiad ogólny: ' + krotko : krotko.charAt(0).toUpperCase() + krotko.slice(1), opcje);
+  });
+
+  // --- SKIEROWANIA: Holter RR 24h / ECHO serca / Próba wysiłkowa jednym kliknięciem (3.170) ---
+  // Dane: skierowanie-pracownia-diag 02.12.2026 (serum-struktura, struktura/skierowania.md):
+  //  - menu „Dodaj” = div#skie_guziki_dodawanie.a_akc_wiecej_div (position:absolute, z 1000,
+  //    onclick="jQ(this).toggle();"), otwierane z a#skie_a_akc_plusik
+  //    (href=javascript:uf_pokaz_guziki('skie_guziki_dodawanie','skie_a_akc_plusik','P'));
+  //    pozycja = a.a_akc.a_akc_wiecej[onclick="f_dodaj_skier('','1')"] (display:block).
+  //    Sekcja skierowań jest przerysowywana po każdym zapisie — menu też.
+  //  - f_dodaj_skier('','1') → uf_ajax skierowanie_diag_html → f_pokaz → okno
+  //    span#dodawanieSkierowania; skrypt okna klika NFZ → p_ustaw_umowe →
+  //    fr_eskiero_szukaj_umowy: #skie_umowa_nfz.empty().append(); równolegle
+  //    produkty_pobierz → fr_skie_prod_pobierz: g_skie_xmlprod = rXml (idzie do zapisu).
+  //  - pola: #skier_typ_w (Nazwa badania, zwykły tekst; Serum przy focusout dopisuje cel
+  //    przez f_skier_diag_cel_dopisz('BADANIE', …) → „Nazwa badania: …”),
+  //    #skier_nazwa_t/_w/_b (pracownia ze słownika: podpowiedz / id / wlasny),
+  //    #skier_icd10_t/_w/_o (rozpoznanie główne; f_uni_icd10_wstaw), domyślnie
+  //    eSkierowanie ✓, NFZ ✓, umowa, personel z wizyty, data dziś.
+  //  - „Podpisz i drukuj” = href javascript:f_zapisz_skier_diag(0,'',<personel>,'T','W'):
+  //    confirm „Nie podano kodu procedury ICD-9…” (odpowiada handleConfirm wyżej) → zapis →
+  //    okno zamknięte → podpis CDA (moduł CDA) → wysyłka → „Wynik operacji” → wydruk.
+  // Tu: przyciski dokładane przy każdym kliknięciu „Dodaj” (capture, zanim Serum pokaże
+  // menu) do środka pozycji menu, position:absolute left:100% — bez kosztu w ticku.
+  // Bez rozpoznania głównego (#wizb_rozpoznanie_1_w, ten sam, który Serum samo wysyła
+  // jako [[4001]]) zamiast przycisków „brak ICD10”. Klik = dokładnie to, co robi
+  // użytkownik: pozycja menu, czekanie na umowę i produkty, wypełnienie pól funkcjami
+  // Serum, klik „Podpisz i drukuj”. Gdy coś się nie zgadza — okno zostaje do ręcznej
+  // poprawki, nic nie jest wysyłane.
+  function skierPracowniaStronie() {
+    if (window.__serumUiSkierPracownia) return;
+    window.__serumUiSkierPracownia = 1;
+    var zglos = function (tekst) {
+      try { document.dispatchEvent(new CustomEvent('serum-skier-pracownia', { detail: tekst })); } catch (e) {}
+    };
+    var BADANIA = ['Holter RR 24h', 'ECHO serca', 'Próba wysiłkowa'];
+    // Słownik Serum ap_wyszukiwarki_nowe.pracownie_diagnostyczne (zrzut 02.12):
+    // <placowka nazwa="Inne pracownie diagnostyczne lub zabiegowe" id="7998"
+    //  podpowiedz="Inne pracownie diagnostyczne lub zabiegowe 7998" wlasny="0"/>
+    var PRACOWNIA = { t: 'Inne pracownie diagnostyczne lub zabiegowe 7998', w: '7998', b: '0' };
+    var KLASA = 'serum-ui-skier-szybkie';
+    var POZYCJA = 'a.a_akc_wiecej[onclick="f_dodaj_skier(\'\',\'1\')"]';
+    var ICD10 = /^[A-Z]\d{2}(\.\d{1,2})?$/;
+    var LIMIT_MS = 20000;
+    var wTrakcie = false;
+    var el = function (id) { return document.getElementById(id); };
+    var html = function (s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); };
+
+    var rozpoznanie = function () {
+      var w = el('wizb_rozpoznanie_1_w');
+      var kod = w ? String(w.value || '').trim() : '';
+      if (!ICD10.test(kod)) return null;
+      var o2 = el('wizb_rozpoznanie_1_o2'), o = el('wizb_rozpoznanie_1_o');
+      return { kod: kod, opis: (o2 && o2.textContent.trim()) || (o && o.textContent.trim()) || '' };
+    };
+
+    var wstawPrzyciski = function () {
+      var menu = el('skie_guziki_dodawanie');
+      if (!menu) { zglos('L|brak menu #skie_guziki_dodawanie — przyciski pominięte'); return; }
+      var poz = menu.querySelector(POZYCJA);
+      if (!poz) { zglos('L|brak pozycji „Do pracowni diagnostycznej” w menu — przyciski pominięte'); return; }
+      var stary = poz.getElementsByClassName(KLASA)[0];
+      if (stary) stary.remove();
+      var r = rozpoznanie();
+      // Wygląd jak pozycje menu (style Serum + filtr ciemnego motywu na <html>).
+      var cs = getComputedStyle(poz);
+      var box = document.createElement('span');
+      box.className = KLASA;
+      box.style.cssText = 'position:absolute;left:100%;top:0;bottom:0;display:flex;align-items:center;gap:3px;padding-left:3px;white-space:nowrap;cursor:default;';
+      var styl = function (b) {
+        b.style.backgroundColor = cs.backgroundColor;
+        b.style.color = cs.color;
+        b.style.font = cs.font;
+        b.style.padding = cs.padding;
+        b.style.border = cs.border;
+        b.style.whiteSpace = 'nowrap';
+      };
+      if (!r) {
+        var brak = document.createElement('span');
+        brak.className = KLASA + '-brak';
+        brak.textContent = 'brak ICD10';
+        brak.title = 'Brak rozpoznania głównego ICD10 w DANE WIZYTY';
+        styl(brak);
+        brak.style.opacity = '0.6';
+        brak.style.fontStyle = 'italic';
+        box.appendChild(brak);
+      } else {
+        BADANIA.forEach(function (nazwa) {
+          var b = document.createElement('span');
+          b.className = KLASA + '-btn';
+          b.textContent = nazwa;
+          b.title = 'Wystaw e-skierowanie „' + nazwa + '” (ICD10 ' + r.kod + '), podpisz i drukuj';
+          styl(b);
+          b.style.cursor = 'pointer';
+          b.addEventListener('click', function () {
+            jQ(menu).hide();
+            wystaw(nazwa);
+          });
+          box.appendChild(b);
+        });
+      }
+      // Klik w przycisk (i w „brak ICD10”) nie może dojść do pozycji menu — ta otworzyłaby
+      // puste okno skierowania — ani do menu (toggle) i domyślnej akcji <a>.
+      box.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); });
+      poz.style.position = 'relative';
+      poz.appendChild(box);
+    };
+
+    var wystaw = function (nazwa) {
+      if (wTrakcie) { zglos('I|poprzednie skierowanie jeszcze się wystawia'); return; }
+      var r = rozpoznanie();
+      if (!r) { zglos('B|brak ICD10 — w DANE WIZYTY nie ma rozpoznania głównego; nic nie wystawiono'); return; }
+      if (typeof f_dodaj_skier !== 'function' || typeof f_uni_icd10_wstaw !== 'function') { zglos('B|brak funkcji Serum (f_dodaj_skier / f_uni_icd10_wstaw) — nic nie wystawiono'); return; }
+      var t = el('dodawanieSkierowania');
+      if (t && t.getClientRects().length) { zglos('B|okno skierowania jest już otwarte — nic nie wystawiono'); return; }
+      wTrakcie = true;
+      var t0 = performance.now();
+      var xmlPrzed = typeof g_skie_xmlprod !== 'undefined' ? g_skie_xmlprod : undefined;
+      var umowaOdswiezona = false;
+      var koniec = false;
+      // Obserwator tylko na czas wystawiania (≤ 20 s): odświeżenie umowy NFZ
+      // (fr_eskiero_szukaj_umowy) to zmiana dzieci #skie_umowa_nfz. Założony przed
+      // f_dodaj_skier, więc nie przegapi szybkiej odpowiedzi.
+      var obs = new MutationObserver(function (recs) {
+        for (var i = 0; i < recs.length; i++) if (recs[i].target.id === 'skie_umowa_nfz') umowaOdswiezona = true;
+      });
+      obs.observe(document.body, { childList: true, subtree: true });
+      var stanCzekania = function () {
+        var x = typeof g_skie_xmlprod !== 'undefined' ? g_skie_xmlprod : undefined;
+        return 'okno ' + (el('skier_typ_w') ? 'jest' : 'brak') + ', umowa ' + (umowaOdswiezona ? 'odświeżona' : 'czeka') +
+          ', produkty ' + (x && typeof x === 'object' && x !== xmlPrzed ? 'są' : 'czekają');
+      };
+      var zakoncz = function (tekst) {
+        if (koniec) return;
+        koniec = true;
+        obs.disconnect();
+        clearInterval(iv);
+        wTrakcie = false;
+        zglos(tekst);
+      };
+      var iv = setInterval(function () {
+        if (koniec) return;
+        if (performance.now() - t0 > LIMIT_MS) { zakoncz('B|okno skierowania nie było gotowe w ' + LIMIT_MS / 1000 + ' s (' + stanCzekania() + ') — nic nie wysłano'); return; }
+        if (!el('dodawanieSkierowania') || !el('skier_typ_w')) return;
+        var typ = el('typ_skierowania');
+        if (!typ || typ.value !== 'DIAG') { zakoncz('B|otwarte okno to nie skierowanie do pracowni (typ „' + (typ ? typ.value : '?') + '”) — nic nie wysłano'); return; }
+        var nfz = el('skier_spec_dod_realiz_w');
+        var umowa = el('skie_umowa_nfz');
+        if (nfz && nfz.checked && (!umowaOdswiezona || !umowa || !umowa.value)) return;
+        var x = typeof g_skie_xmlprod !== 'undefined' ? g_skie_xmlprod : undefined;
+        if (!x || typeof x !== 'object' || x === xmlPrzed) return;
+        var gotowe = Math.round(performance.now() - t0);
+        // --- wypełnienie, jak użytkownik ---
+        var brakPola = ['skier_nazwa_t', 'skier_nazwa_w', 'skier_nazwa_b', 'skier_icd10_t', 'skier_icd10_w', 'skier_icd10_o', 'skier_cel_w', 'chk_czy_eskierowanie']
+          .filter(function (id) { return !el(id); });
+        if (brakPola.length) { zakoncz('B|w oknie brak pól ' + brakPola.join(', ') + ' — nic nie wysłano, okno zostaje'); return; }
+        el('skier_typ_w').value = nazwa;
+        if (typeof f_skier_diag_cel_dopisz === 'function') f_skier_diag_cel_dopisz('BADANIE', nazwa);
+        el('skier_nazwa_t').value = PRACOWNIA.t;
+        el('skier_nazwa_w').value = PRACOWNIA.w;
+        el('skier_nazwa_b').value = PRACOWNIA.b;
+        f_uni_icd10_wstaw('skier_icd10', r.kod, html(r.opis));
+        // --- kontrola przed wysłaniem ---
+        var bledy = [];
+        if (el('skier_typ_w').value !== nazwa) bledy.push('nazwa badania');
+        if (el('skier_nazwa_w').value !== PRACOWNIA.w) bledy.push('pracownia');
+        if (el('skier_icd10_w').value !== r.kod) bledy.push('ICD10');
+        if (!el('chk_czy_eskierowanie').checked) bledy.push('eSkierowanie niezaznaczone');
+        if (!nfz || !nfz.checked) bledy.push('NFZ niezaznaczone');
+        var okno = el('dodawanieSkierowania').closest('.przegladarka') || document;
+        var podpisz = null;
+        var linki = okno.querySelectorAll('a.a_akc');
+        for (var i = 0; i < linki.length && !podpisz; i++) {
+          var h = linki[i].getAttribute('href') || '';
+          if (/^javascript:f_zapisz_skier_diag\(0, ?'',\s*'\d*',\s*'T',\s*'W'\)$/.test(h)) podpisz = linki[i];
+        }
+        if (!podpisz) bledy.push('brak „Podpisz i drukuj”');
+        if (bledy.length) { zakoncz('B|' + bledy.join(', ') + ' — wypełnione, ale NIE wysłane; dokończ w oknie'); return; }
+        var cel = el('skier_cel_w').value;
+        podpisz.click();
+        zakoncz('O|wystawiam „' + nazwa + '”, ICD10 ' + r.kod + ', pracownia ' + PRACOWNIA.w +
+          (cel ? '' : ', cel badania pusty (ustawienie Serum)') + ' — podpis i wydruk jak zwykle (okno gotowe po ' + gotowe + ' ms)');
+        // Potwierdzenie w logu: Serum zamyka okno dopiero po udanym zapisie (f_powrot_eskiero).
+        var tz = performance.now();
+        var iv2 = setInterval(function () {
+          var otwarte = el('dodawanieSkierowania');
+          if (!otwarte) { clearInterval(iv2); zglos('L|zapisano „' + nazwa + '” (okno zamknięte po ' + Math.round(performance.now() - tz) + ' ms)'); }
+          else if (performance.now() - tz > 15000) { clearInterval(iv2); zglos('B|okno skierowania wciąż otwarte 15 s po „Podpisz i drukuj” — sprawdź komunikat Serum'); }
+        }, 250);
+      }, 100);
+      zglos('L|„' + nazwa + '”: otwieram okno (ICD10 ' + r.kod + ')');
+      try {
+        // async w Serum (przy nowej wizycie najpierw wiz_zapisz) — błąd przychodzi jako odrzucenie.
+        var p = f_dodaj_skier('', '1');
+        if (p && typeof p.then === 'function') p.then(null, function (e) { zakoncz('B|f_dodaj_skier: ' + (e && e.message || e) + ' — nic nie wysłano'); });
+      } catch (e) {
+        zakoncz('B|f_dodaj_skier: ' + (e && e.message || e) + ' — nic nie wysłano');
+      }
+    };
+
+    // „Dodaj” w SKIEROWANIA / ZLECENIA: capture, więc przyciski są w menu, zanim
+    // uf_pokaz_guziki je pokaże (href javascript: rusza po obsłudze zdarzenia).
+    document.addEventListener('click', function (e) {
+      var t = e.target;
+      if (t && t.id === 'skie_a_akc_plusik') wstawPrzyciski();
+    }, true);
+  }
+
+  wstrzyknijDoStrony(skierPracowniaStronie);
+
+  // Zgłoszenia: „O|…” wysłane, „I|…” informacja, „B|…” błąd (komunikat), „L|…” tylko log.
+  document.addEventListener('serum-skier-pracownia', (e) => {
+    const s = String(e.detail || '');
+    const rodzaj = s.slice(0, 2);
+    const tekst = /^[OIBL]\|/.test(rodzaj) ? s.slice(2) : s;
+    dbg('modSkierPracownia: ' + tekst);
+    if (rodzaj === 'L|') return;
+    const krotko = tekst.replace(/ \((okno gotowe|odpowiedź) .*\)$/, '');
+    const opcje = { durationMs: rodzaj === 'B|' ? 7000 : 3500 };
+    if (rodzaj === 'B|') opcje.tlo = '#c62828';
+    const kotwica = document.getElementById('skie_a_akc_plusik');
+    if (kotwica?.isConnected && kotwica.getClientRects().length) opcje.anchorRect = kotwica.getBoundingClientRect();
+    showToast(rodzaj === 'B|' ? 'Skierowanie: ' + krotko : krotko.charAt(0).toUpperCase() + krotko.slice(1), opcje);
   });
 
   function ipomOpcjaJest(sel, wartosc, tekst) {
