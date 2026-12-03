@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.173.0
+// @version      3.174.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.173.0';
+  const SCRIPT_VERSION = '3.174.0';
 
   // Uruchamia funkcję `fn` w kontekście strony (wstrzyknięty <script>), a nie
   // w kontekście, który Tampermonkey dał skryptowi. Domyślnie (bez @sandbox)
@@ -1098,7 +1098,7 @@
   // getBoundingClientRect i getComputedStyle WYMUSZAJĄ synchroniczne
   // przeliczenie układu strony, jeśli cokolwiek od ostatniego przeliczenia
   // zmieniło DOM. W ciągu jednego ticka pytamy o widoczność tych samych
-  // elementów wielokrotnie (kilka modułów + isOnTop), a między pytaniami
+  // elementów wielokrotnie (kilka modułów), a między pytaniami
   // sami zapisujemy style — czyli klasyczne „zapis, odczyt, zapis, odczyt”,
   // gdzie każdy odczyt płaci za pełny reflow. Pamięć na czas JEDNEGO ticka
   // sprowadza to do jednego przeliczenia.
@@ -5358,32 +5358,6 @@
     return n;
   }
 
-  // document.elementFromPoint wymusza pełne przeliczenie układu ORAZ test
-  // trafienia dla całego dokumentu. Log z 08.09.2026 pokazał, że to właśnie
-  // ono robi z syncTopPager najdroższy moduł ticka (~22 ms przy otwartym
-  // panelu wizyty, ticki po 51–56 ms). Przykrycie mini-paginacji zmienia się
-  // rzadko — przy otwarciu/zamknięciu okna — a otwarte okno modalne i tak
-  // wyłapujemy osobno i natychmiast (jestOtwarteOknoModalne na wejściu do
-  // syncTopPager). Odświeżanie tego testu raz na sekundę w zupełności
-  // wystarcza, a zdejmuje go z ~95% ticków.
-  const ON_TOP_CACHE_MS = 1000;
-  const onTopCache = new WeakMap();
-
-  function isOnTopThrottled(el) {
-    const teraz = Date.now();
-    const zapamietane = onTopCache.get(el);
-    if (zapamietane && teraz - zapamietane.at < ON_TOP_CACHE_MS) {
-      // Wynik z pamięci może być już nieaktualny (np. przesłona AJAX właśnie
-      // zniknęła) — jeden tick tuż po jego wygaśnięciu go odświeży. Dawniej
-      // robił to przy okazji interwał co 3 s.
-      zaplanujTickZa(zapamietane.at + ON_TOP_CACHE_MS - teraz + 20);
-      return zapamietane.wynik;
-    }
-    const wynik = isOnTop(el);
-    onTopCache.set(el, { at: teraz, wynik });
-    return wynik;
-  }
-
   // markPatientCells, jestListaWizytNaStronie i klik w komórkę pytają o to
   // samo (kandydat z tabeleStrony albo kliknięta tabela). Pamięć jest TRWAŁA (nie tylko na
   // tick), unieważniana podmianą wiersza nagłówka lub zmianą liczby wierszy —
@@ -5655,178 +5629,105 @@
   }, true);
 
   // --- MINI PAGINACJA OBOK „FILTRUJ” (kopia paginacji z dołu listy wizyt) ---
+  //
+  // Tylko w widoku listy pacjentów, rozpoznawanym po STANIE Serum — bez
+  // pikseli i bez czytania układu strony (dane: ~/serum-audyt,
+  // struktura/lista-wizyt.md):
+  //  1. Okna uf_pokaz_div (Edycja wizyty, karta IPOM, PACJENT PODSUMOWANIE,
+  //     DODAWANIE SKIEROWANIA…): ich poziom Serum trzyma w globalnej
+  //     uf_p_poziom_div (uf_pokaz_div ją zwiększa, uf_schowaj_div przelicza
+  //     z rozmiarów przesłon), 0 = żadnego okna. roboczy-diag 30.11: 2 przy
+  //     wizycie z podsumowaniem pacjenta, 0 po powrocie do listy.
+  //  2. Popupy serum2 (Recepty, LEKI PRZEPISANE, ICD9, wydruki…):
+  //     div.popup-window.show; w zrzutach widoku listy nie ma żadnego.
+  //  3. Lista wizyt w div#lista i „Filtruj” tej listy.
+  // Okno komunikatu na czas wczytywania (#_uf_komunikat; 0,46 s przy
+  // otwieraniu karty IPOM w ipom-esc-diag 19.11) nie zmienia uf_p_poziom_div
+  // i celowo NIE chowa paginacji — wczytywanie nad listą nie jest innym
+  // widokiem, a chowanie na ten czas dawałoby mignięcie.
+  //
+  // Do 3.173 bramką był „widoczny” (po prostokącie) div.przegladarka oraz
+  // elementFromPoint na środku „Filtruj”, pamiętany przez 1 s. Otwarte okna
+  // uf_pokaz_div mają jednak WYSOKOŚĆ 0 (treść wystaje poza div: 1901×0
+  // z zawartością w ipom-esc-diag 19.11, „widocznych 0” we wszystkich 136
+  // zrzutach serum-diag 03–18.11), więc pierwsza bramka nie łapała niczego,
+  // a o pokazaniu decydował piksel pod „Filtruj” — stąd paginacja
+  // pojawiająca się i znikająca nad oknami (03.12: LEKI PRZEPISANE nad
+  // kartą IPOM, zwłaszcza przy ruchach kursora w pobliżu).
 
   const PAGER_TABLE_ID = 'table_div_stronicowanie_wizyty';
   let topPagerEl = null;
+  let filtrujListyEl = null;
+  let brakPoziomuOkienZalogowany = false;
 
-  // Okno modalne Serum (np. „DODAWANIE SKIEROWANIA”) to div.przegladarka —
-  // ta sama klasa, po której skrypt rozpoznaje inne okna (patrz np. słownik
-  // produktów dodatkowych). Dopóki takie okno wisi na ekranie, mini-paginacja
-  // (należąca do listy wizyt POD spodem) ma się w ogóle nie pokazywać —
-  // niezależnie od tego, gdzie akurat jest przewinięta lista. To prostszy i
-  // pewniejszy warunek niż testowanie piksela pod oknem.
-  function jestOtwarteOknoModalne() {
-    // getElementsByClassName: żywa lista, którą przeglądarka trzyma w pamięci
-    // i przelicza tylko po zmianach DOM — zamiast pełnego przelotu selektorem
-    // na każdym ticku (pager:oknoModalne 0,59 ms śr., log 28.09).
-    for (const w of document.getElementsByClassName('przegladarka')) {
-      if (w.tagName === 'DIV' && isOverlayElementVisible(w)) return true;
+  function oknoSerumNadLista() {
+    const uw = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+    const poziom = Number(uw.uf_p_poziom_div);
+    if (poziom > 0) return true;
+    if (!(poziom >= 0) && !brakPoziomuOkienZalogowany) {
+      // Zmiennej nie ma (np. osobne okno przeglądarki) albo Serum zmieniło
+      // kod okien — zostają bramki popupów i listy, a w logu jeden ślad.
+      brakPoziomuOkienZalogowany = true;
+      dbg('mini-paginacja: brak liczbowego uf_p_poziom_div (' + typeof uw.uf_p_poziom_div + ')');
     }
-    return false;
+    return pokazanePopupy().length > 0;
   }
 
-  function isOnTop(el) {
-    if (!isOverlayElementVisible(el)) return false;
-    const rect = el.getBoundingClientRect();
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top + rect.height / 2;
-    // Element POZA aktualnie przewiniętym widokiem (np. tabela paginacji na
-    // dole bardzo długiej listy wizyt, zanim ktokolwiek przewinie w dół) NIE
-    // znaczy, że jest przykryty — mini-paginacja istnieje właśnie po to, żeby
-    // NIE trzeba było przewijać. elementFromPoint i tak działa wyłącznie w
-    // obrębie aktualnie widocznego okna, więc dla punktu poza nim test
-    // niczego nie mówi o pokryciu — ufamy, że skoro element realnie ma
-    // wymiary (isOverlayElementVisible), jest na wierzchu w swoim miejscu w
-    // dokumencie. Dawne klamrowanie testu do brzegu okna (Math.min/Math.max)
-    // sprawdzało, co akurat wisi NA KRAWĘDZI — przypadkowy wynik, stąd
-    // migotanie przy przewijaniu.
-    if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) return true;
-    const topEl = document.elementFromPoint(cx, cy);
-    if (!topEl) return true;
-    return topEl === el || el.contains(topEl) || topEl.contains(el);
+  // Lista wizyt = tabela bezpośrednio w div#lista z nagłówkami „pacjent” +
+  // „akcja”/„pesel”/„lp” (tabeleStrony, pamięć w obrębie ticka). Sam id
+  // tabeli paginacji nie wystarcza: ten sam szablon bywa w osobnym oknie
+  // przeglądarki z receptami, gdzie skrypt też działa.
+  function jestListaWizytNaStronie() {
+    return tabeleStrony().wizyty.length > 0;
   }
 
-  // Serum potrafi mieć w DOM jednocześnie kilka widocznych przycisków
-  // „Filtruj” (np. na liście pacjentów I w zakładce HISTORIA WIZYT otwartej
-  // wizyty — patrz modHistoriaWizytFiltr). Bez ograniczenia szukania do
-  // panelu zawierającego TĘ konkretną tabelę paginacji, mini-paginacja
-  // migotała/przeskakiwała między nimi i doczepiała się do przycisku z
-  // innej karty niż lista pacjentów. Wspinamy się od tabeli w górę i bierzemy
-  // NAJMNIEJSZEGO przodka, w którym w ogóle jest widoczny „Filtruj”.
-  function findFiltrujButtonNear(table) {
-    // Szybka ścieżka — potwierdzone inspektorem na liście wizyt:
-    //   <a class="a_akc" href="javascript:wiz_f_zastosuj_filtr(1);">Filtruj</a>
-    // (wariant z HISTORII WIZYT ma inną funkcję: wizhist_f_zastosuj_filtr,
-    // więc href jednoznacznie odróżnia właściwy przycisk — a to właśnie o ten
-    // z listy wizyt chodzi, bo obok niego umieszczamy górną paginację).
-    const byHref = document.querySelector('a[href*="wiz_f_zastosuj_filtr"]');
-    if (byHref) {
-      // NAJDROŻSZA LINIJKA CAŁEGO SKRYPTU (log 09.09.2026): 13,84 ms średnio,
-      // 10642 wywołania, 147 SEKUND — 30% całego czasu uiTick. Dawniej, gdy
-      // przycisk był znaleziony, ale PRZYKRYTY (panel wizyty otwarty przez
-      // większość dnia), spadaliśmy w awaryjny skan całego dokumentu po
-      // div/span z serializacją textContent każdego z nich. A ten skan i tak
-      // mógł znaleźć wyłącznie ten sam, przykryty przycisk. Przycisk istnieje
-      // i jest zasłonięty = mini-paginacja ma się nie pokazywać, kropka.
-      return isOnTopThrottled(byHref) ? byHref : null;
-    }
-
-    // Skan awaryjny — TYLKO gdy przycisku o znanym href w ogóle nie ma w DOM
-    // (nieznany wariant ekranu). Bez div i span: „Filtruj” w Serum to
-    // <a class="a_akc">, a to właśnie div/span kosztowały tu najwięcej, bo
-    // normLabel(textContent) serializuje całe poddrzewo każdego z nich.
-    // Jeden skan dokumentu zamiast dwudziestu skanów coraz większych
-    // poddrzew. Wcześniej dla KAŻDEGO z 20 poziomów przodków uruchamiany był
-    // pełny querySelectorAll obejmujący m.in. div i span — a na najwyższych
-    // poziomach to praktycznie skan całej strony, powtarzany na każdym ticku
-    // (syncTopPager działa na głównej liście wizyt, czyli tam, gdzie
-    // spędzasz najwięcej czasu). querySelectorAll zwraca węzły w kolejności
-    // dokumentu, więc „pierwszy kandydat zawarty w danym zakresie” daje
-    // dokładnie ten sam wynik co dawne findFiltrujButton(scope).
-    const candidates = [];
-    for (const el of document.querySelectorAll('button, input[type="button"], input[type="submit"], a')) {
-      if (normLabel(el.textContent || el.value) !== 'Filtruj') continue;
-      candidates.push(el);
-    }
-    if (!candidates.length) return null;
-
-    // isOnTop() woła elementFromPoint (test trafienia + wymuszony układ),
-    // więc liczymy je leniwie, dopiero dla kandydata z właściwego zakresu.
-    const onTop = new Map();
-    const checkOnTop = (el) => {
-      let v = onTop.get(el);
-      if (v === undefined) {
-        v = isOnTop(el);
-        onTop.set(el, v);
-      }
-      return v;
-    };
-
-    let scope = table;
-    for (let depth = 0; depth < 20 && scope; depth++) {
-      for (const el of candidates) {
-        // el !== scope — jak wyżej: dawne findFiltrujButton(scope) opierało się
-        // na querySelectorAll, czyli wyłącznie na potomkach zakresu.
-        if (el !== scope && scope.contains(el) && checkOnTop(el)) return el;
-      }
-      scope = scope.parentElement;
-    }
-    return null;
-  }
-
-  function findPagerTable() {
-    const table = document.getElementById(PAGER_TABLE_ID);
-    return table && isOnTopThrottled(table) ? table : null;
+  // „Filtruj” listy wizyt (inspektor):
+  //   <a class="a_akc" href="javascript:wiz_f_zastosuj_filtr(1);">Filtruj</a>
+  // HISTORIA WIZYT ma wizhist_f_zastosuj_filtr, więc href wskazuje tylko
+  // listę. Węzeł pamiętamy, dopóki jest w dokumencie — selektor idzie
+  // dopiero wtedy, gdy Serum go podmieni.
+  function filtrujListy() {
+    if (!filtrujListyEl?.isConnected) filtrujListyEl = document.querySelector('a[href*="wiz_f_zastosuj_filtr"]');
+    return filtrujListyEl;
   }
 
   function findPagerCells(table) {
     return [...table.querySelectorAll('td')].filter((td) => /^\d+$/.test(normLabel(td.textContent)));
   }
 
-  function positionTopPager(panel, filtrujBtn) {
-    const rect = filtrujBtn.getBoundingClientRect();
+  function positionTopPager(panel, filtrujRect) {
     const panelRect = panel.getBoundingClientRect();
-    const top = rect.top + window.scrollY + (rect.height - panelRect.height) / 2;
-    const left = rect.left + window.scrollX - panelRect.width - 8;
+    const top = filtrujRect.top + window.scrollY + (filtrujRect.height - panelRect.height) / 2;
+    const left = filtrujRect.left + window.scrollX - panelRect.width - 8;
     setStyleIfChanged(panel, 'top', Math.max(0, Math.round(top)) + 'px');
     setStyleIfChanged(panel, 'left', Math.max(0, Math.round(left)) + 'px');
   }
 
-  // Serum potrafi otwierać niektóre ekrany (np. RECEPTY/E-RECEPTY) jako
-  // ZUPEŁNIE OSOBNE okno przeglądarki pod tym samym adresem — skrypt
-  // wstrzykuje się tam od nowa, niezależnie od głównej karty z listą wizyt.
-  // jestOtwarteOknoModalne() nic tam nie znajdzie (to nie jest div.przegladarka
-  // w TEJ karcie, tylko inne okno), a mimo to bywa w nim element o tym samym
-  // id="table_div_stronicowanie_wizyty" (Serum najwyraźniej używa tego
-  // samego, generycznego szablonu paginacji na różnych ekranach) — stąd
-  // mini-paginacja potrafiła wyskoczyć i tam. Dlatego dodatkowo wymagamy
-  // TREŚCIOWEGO dowodu, że to naprawdę lista wizyt: gotowa funkcja
-  // isWizytyListTable() (już używana przez klik-wiersz->Edytuj) rozpoznaje ją
-  // po nagłówkach kolumn („pacjent” + „akcja”/„pesel”/„lp”), a nie po samym id.
-  function jestListaWizytNaStronie() {
-    return tabeleStrony().wizyty.length > 0;
+  function usunTopPager() {
+    topPagerEl?.remove();
+    topPagerEl = null;
   }
 
   function syncTopPager() {
-    // Najtańszy możliwy warunek NA POCZĄTKU: bez tabeli paginacji w DOM cała
-    // reszta (skan div.przegladarka z getComputedStyle na każdym + przelot po
-    // wszystkich tabelach strony) jest bezcelowa. Na ekranie edycji wizyty i
-    // w oknie recept tej tabeli nie ma, a mimo to płaciliśmy pełną cenę na
-    // każdym ticku.
-    if (mierz('pager:bramka', () => oknoReceptOtwarte() || !document.getElementById(PAGER_TABLE_ID))) {
-      topPagerEl?.remove();
-      topPagerEl = null;
+    // Od najtańszego: getElementById, jedna zmienna Serum + żywa lista
+    // popupów, lista wizyt (pamięć ticka). Reszta tylko w widoku listy.
+    const table = document.getElementById(PAGER_TABLE_ID);
+    if (!table || mierz('pager:okno', oknoSerumNadLista) || !mierz('pager:listaWizyt', jestListaWizytNaStronie)) {
+      usunTopPager();
       return;
     }
 
-    if (mierz('pager:oknoModalne', jestOtwarteOknoModalne)) {
-      topPagerEl?.remove();
-      topPagerEl = null;
-      return;
-    }
-    if (!mierz('pager:listaWizyt', jestListaWizytNaStronie)) {
-      topPagerEl?.remove();
-      topPagerEl = null;
+    const filtrujBtn = mierz('pager:filtruj', filtrujListy);
+    // „Filtruj” bez wymiarów (schowany) — nie ma do czego przypiąć paginacji.
+    const filtrujRect = filtrujBtn?.getBoundingClientRect();
+    if (!filtrujRect?.width || !filtrujRect.height) {
+      usunTopPager();
       return;
     }
 
-    const table = mierz('pager:findPagerTable', findPagerTable);
-    const cells = table ? mierz('pager:findPagerCells', () => findPagerCells(table)) : [];
-    const filtrujBtn = table ? mierz('pager:findFiltruj', () => findFiltrujButtonNear(table)) : null;
-
-    if (!filtrujBtn || cells.length < 2) {
-      topPagerEl?.remove();
-      topPagerEl = null;
+    const cells = mierz('pager:komorki', () => findPagerCells(table));
+    if (cells.length < 2) {
+      usunTopPager();
       return;
     }
 
@@ -5835,11 +5736,11 @@
       .join(','));
 
     if (topPagerEl?.isConnected && topPagerEl.dataset.sig === signature) {
-      mierz('pager:pozycjonowanie', () => positionTopPager(topPagerEl, filtrujBtn));
+      mierz('pager:pozycjonowanie', () => positionTopPager(topPagerEl, filtrujRect));
       return;
     }
 
-    topPagerEl?.remove();
+    usunTopPager();
     topPagerEl = document.createElement('div');
     topPagerEl.id = 'serum-ui-top-pager';
     topPagerEl.dataset.sig = signature;
@@ -5861,7 +5762,7 @@
     }
 
     document.body.appendChild(topPagerEl);
-    mierz('pager:przebudowa+pozycja', () => positionTopPager(topPagerEl, filtrujBtn));
+    mierz('pager:przebudowa+pozycja', () => positionTopPager(topPagerEl, filtrujRect));
   }
 
   // --- LABORATORIUM: przycisk „Skopiuj ostatnie wyniki” (fallback gdy 10.1.1.140 nie działa) ---
@@ -7372,7 +7273,7 @@
   }
 
   // Tick o konkretnej porze — dla modułów, które czekają na UPŁYW CZASU, a nie
-  // na zmianę w DOM (limit próby ICD-9, odświeżenie pamięci isOnTop). Zastępuje
+  // na zmianę w DOM (limit próby ICD-9, limit Historii wizyt w tle). Zastępuje
   // dawny interwał co 3 s, który był „siatką bezpieczeństwa” na wszelki
   // wypadek, a dawał 28–47% wszystkich ticków (logi 22.09 i 28.09). Trzymamy
   // tylko najbliższy termin — moduł, który dalej czeka, zgłasza się ponownie
