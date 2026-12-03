@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.170.0
+// @version      3.171.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
-// @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny” i wizyta kontrolna na karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
+// @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
 // @match        https://*.serum.com.pl/*
 // @grant        GM_registerMenuCommand
 // @grant        GM_getValue
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.170.0';
+  const SCRIPT_VERSION = '3.171.0';
 
   // Uruchamia funkcję `fn` w kontekście strony (wstrzyknięty <script>), a nie
   // w kontekście, który Tampermonkey dał skryptowi. Domyślnie (bez @sandbox)
@@ -1807,109 +1807,142 @@
 
   document.addEventListener('serum-ipom-termin', (e) => dbg('modIpomKarta: ' + String(e.detail || '')));
 
-  // --- IPOM: „Wstaw wszystko z ogólnego” obok „Wywiad ogólny” (3.169) ---
-  // Dane: ipom-wywiad-diag 02.12.2026 (serum-struktura, struktura/ipom.md):
+  // --- IPOM: rozpoznania z „Wywiadu ogólnego” od razu w nowej karcie (3.171; przycisk z 3.169 usunięty) ---
+  // Dane: ipom-wywiad-diag 02.12.2026 (serum-struktura, struktura/ipom.md) i ipomjs.js 05.11:
   //  - „Wywiad ogólny” = ser.openPopupAjax(ctx + "/ipom/icd10GeneralInterview?institutionId=…",
   //    {patientId}) → ser.ajax.getHtml; odpowiedź to gotowy HTML okna (~5 KB, bez
-  //    skryptów), każda pozycja = input.x-diagnosisGeneralInterviewCheckbox
+  //    skryptów, ~1,3 s), każda pozycja = input.x-diagnosisGeneralInterviewCheckbox
   //    [data-code][data-description], nic ukrytego; „Wstaw” Serum woła dla
   //    zaznaczonych ser.ipom.createNewRowIcd10WithAlertValidation(kod, opis, {isAlertDuplicated});
-  //  - getHtml pokazuje zasłonę .curtain i jej nie zdejmuje — robi to callback
-  //    Serum (ser.curtainOff()), więc nasz też.
-  // Tu: to samo żądanie, odpowiedź parsowana bezwładnie w <template> (bez rysowania
-  // okna — 7 ms w Serum, i bez wpisu w ser.popupsList), każda pozycja przez tę samą
-  // metodę Serum. {isAlertDuplicated: true} = bez alertu o duplikatach (Serum pomija
-  // kod obecny na karcie, także usunięty-ukryty) — ile wstawiono, liczymy z różnicy
-  // wierszy .x-ipomDiagnosisRow. Przycisk dokładany raz na kartę z modIpomKarta.
+  //  - getHtml (bez 4. argumentu) dokleja div.curtain już w chwili wywołania i jej nie
+  //    zdejmuje — robi to callback Serum (ser.curtainOff());
+  //  - szablon (templateAddIPOM) i Kopiuj (copyIPOM) wołają self.templateDiagnosisIPOM:
+  //    KAŻDY .x-ipomDiagnosisRow → stan D + hide() (zostaje w DOM), potem wiersze szablonu
+  //    przez createNewRowIcd10Template (stan I, bez sprawdzania duplikatów);
+  //  - duplikat dla createNewRowIcd10WithAlertValidation = kod w KAŻDYM wierszu, także
+  //    ukrytym z D — dlatego przywracanie po szablonie idzie przez createNewRowIcd10Template.
+  // Tu, raz na nową kartę i kopię (z modIpomKarta; nie edycja, podgląd ani typ ≠ I): to samo
+  // żądanie w tle, bez zasłony nad kartą (nasza zdjęta zaraz po wywołaniu, gdy przed nim
+  // żadnej nie było), odpowiedź parsowana bezwładnie w <template>, każda pozycja przez
+  // createNewRowIcd10WithAlertValidation(…, {isAlertDuplicated: true}) — bez alertu, z
+  // pominięciem kodów już obecnych (np. dodanych ręcznie w trakcie). Owinięte pole instancji
+  // templateDiagnosisIPOM: kody z wywiadu, które przed szablonem/kopią były na karcie (nie
+  // usunięte ręcznie), a po nim ich nie ma, wracają na koniec listy.
   function ipomWywiadStronie() {
     if (window.__serumUiIpomWywiad) return;
     var zglos = function (tekst) {
       try { document.dispatchEvent(new CustomEvent('serum-ipom-wywiad', { detail: tekst })); } catch (e) {}
     };
-    var KLASA = 'serum-ui-wywiad-wszystko';
-    var wTrakcie = false;
-    var wstawWszystko = function (b) {
-      if (wTrakcie) return;
+    // Kody wierszy rozpoznań karty bez usuniętych (Serum: stan D + hide()).
+    var obecne = function (form) {
+      var s = {};
+      var w = form.getElementsByClassName('x-ipomDiagnosisRow');
+      for (var i = 0; i < w.length; i++) {
+        var st = w[i].getElementsByClassName('x-ipomDiagnosisState')[0];
+        if (st && st.value === 'D') continue;
+        var k = w[i].getElementsByClassName('x-ipomDiagnosisCode')[0];
+        if (k) s[k.textContent.trim()] = 1;
+      }
+      return s;
+    };
+    window.__serumUiIpomWywiad = function (tryb) {
       var ser = window.ser;
       var ip = ser && ser.ipom;
       var form = document.getElementById('formIPOM');
-      if (!form || !ip || typeof ip.createNewRowIcd10WithAlertValidation !== 'function' || !ser.ajax || typeof ser.ajax.getHtml !== 'function') {
-        zglos('B|brak ser.ipom.createNewRowIcd10WithAlertValidation / ser.ajax.getHtml — nic nie wstawiono');
-        return;
+      if (!form || !ip || typeof ip.createNewRowIcd10WithAlertValidation !== 'function' || typeof ip.createNewRowIcd10Template !== 'function' ||
+          typeof ip.templateDiagnosisIPOM !== 'function' || !ser.ajax || typeof ser.ajax.getHtml !== 'function') {
+        return 'brak ser.ipom.createNewRowIcd10WithAlertValidation/createNewRowIcd10Template/templateDiagnosisIPOM / ser.ajax.getHtml';
       }
+      if (ip.__serumUiWywiad) return 'ser.ipom już obsłużony (stara instancja?)';
       var idinst = (document.getElementById('dataBasicIPOMinstitutionId') || {}).value;
       var patientId = (document.getElementById('basicInformationPatientId') || {}).value;
-      if (!idinst || !patientId) { zglos('B|brak institutionId/patientId karty — nic nie wstawiono'); return; }
-      wTrakcie = true;
-      b.disabled = true;
+      if (!idinst || !patientId) return 'brak institutionId/patientId karty';
+      ip.__serumUiWywiad = true;
+      var lista = null; // [{kod, opis}] z odpowiedzi — dopiero po wstawieniu
+
+      var oryg = ip.templateDiagnosisIPOM;
+      ip.templateDiagnosisIPOM = function () {
+        var przed = lista && form.isConnected ? obecne(form) : null;
+        var wynik = oryg.apply(this, arguments);
+        if (!przed) return wynik;
+        try {
+          var po = obecne(form);
+          var wrocone = [];
+          for (var i = 0; i < lista.length; i++) {
+            var p = lista[i];
+            if (!przed[p.kod] || po[p.kod]) continue;
+            ip.createNewRowIcd10Template(p.kod, p.opis);
+            po[p.kod] = 1;
+            wrocone.push(p.kod);
+          }
+          zglos(wrocone.length
+            ? 'O|po szablonie/kopii przywrócono ' + wrocone.length + ' z wywiadu ogólnego (' + wrocone.join(', ') + ')'
+            : 'I|po szablonie/kopii z wywiadu ogólnego nic do przywrócenia');
+        } catch (e) {
+          zglos('B|przywracanie po szablonie/kopii — wyjątek ' + (e && e.message || e));
+        }
+        return wynik;
+      };
+
       var t0 = performance.now();
       var straz = setTimeout(function () {
         straz = 0;
-        wTrakcie = false;
-        b.disabled = false;
-        zglos('B|Serum nie odpowiedziało w 30 s — nic nie wstawiono');
+        zglos('B|Serum nie odpowiedziało w 30 s — rozpoznania z wywiadu ogólnego nie wstawione');
       }, 30000);
+      var zaslona = document.getElementsByClassName('curtain').length;
       ser.ajax.getHtml(ser.contextPath() + '/ipom/icd10GeneralInterview?institutionId=' + idinst, { patientId: patientId }, function (result) {
         try { ser.curtainOff(); } catch (e) {}
         if (!straz) return; // po 30 s już zgłoszone jako błąd
         clearTimeout(straz);
-        wTrakcie = false;
-        b.disabled = false;
         var t1 = performance.now();
-        if (ser.ipom !== ip || !form.isConnected) { zglos('B|karta IPOM zmieniła się w trakcie — nic nie wstawiono'); return; }
-        if (typeof result !== 'string') { zglos('B|nieoczekiwana odpowiedź Serum (' + typeof result + ') — nic nie wstawiono'); return; }
+        var ms = ' (' + tryb + ', odpowiedź ' + Math.round(t1 - t0) + ' ms';
+        if (ser.ipom !== ip || !form.isConnected) { zglos('I|karta IPOM zamknięta przed odpowiedzią — nic nie wstawiono' + ms + ')'); return; }
+        if (typeof result !== 'string') { zglos('B|nieoczekiwana odpowiedź Serum (' + typeof result + ') — rozpoznania z wywiadu ogólnego nie wstawione' + ms + ')'); return; }
         var t = document.createElement('template');
         t.innerHTML = result;
         var pozycje = t.content.querySelectorAll('input.x-diagnosisGeneralInterviewCheckbox');
-        if (!pozycje.length) { zglos('I|wywiad ogólny jest pusty — nic do wstawienia (odpowiedź ' + Math.round(t1 - t0) + ' ms)'); return; }
+        if (!pozycje.length) { zglos('I|wywiad ogólny jest pusty — nic do wstawienia' + ms + ')'); return; }
         var wiersze = form.getElementsByClassName('x-ipomDiagnosisRow');
         var przed = wiersze.length;
         var bezKodu = 0;
         var bezAlertu = { isAlertDuplicated: true };
+        var l = [];
         for (var i = 0; i < pozycje.length; i++) {
-          var kod = pozycje[i].getAttribute('data-code');
-          if (!kod || !kod.trim()) { bezKodu++; continue; }
-          ip.createNewRowIcd10WithAlertValidation(kod, pozycje[i].getAttribute('data-description') || '', bezAlertu);
+          var kod = (pozycje[i].getAttribute('data-code') || '').trim();
+          if (!kod) { bezKodu++; continue; }
+          var opis = pozycje[i].getAttribute('data-description') || '';
+          l.push({ kod: kod, opis: opis });
+          ip.createNewRowIcd10WithAlertValidation(kod, opis, bezAlertu);
         }
+        lista = l;
         var dodane = wiersze.length - przed;
-        var juz = pozycje.length - bezKodu - dodane;
+        var juz = l.length - dodane;
         zglos((dodane ? 'O|' : 'I|') + (dodane
-          ? 'wstawiono ' + dodane + ' z ' + pozycje.length + ' z wywiadu ogólnego' + (juz ? ', ' + juz + ' już na karcie' : '')
-          : 'wszystkie ' + pozycje.length + ' z wywiadu ogólnego są już na karcie') +
+          ? 'wstawiono ' + dodane + ' z wywiadu ogólnego' + (juz ? ', ' + juz + ' już na karcie' : '')
+          : 'wszystkie ' + l.length + ' z wywiadu ogólnego są już na karcie') +
           (bezKodu ? ', ' + bezKodu + ' bez kodu' : '') +
-          ' (odpowiedź ' + Math.round(t1 - t0) + ' ms, wstawianie ' + Math.round(performance.now() - t1) + ' ms)');
+          ms + ', wstawianie ' + Math.round(performance.now() - t1) + ' ms)');
       });
-    };
-    window.__serumUiIpomWywiad = function () {
-      var form = document.getElementById('formIPOM');
-      var wzor = form && form.querySelector('button.x-diagnosisGeneralInterviewButton');
-      if (!wzor) return 'brak przycisku „Wywiad ogólny”';
-      var nast = wzor.nextElementSibling;
-      if (nast && nast.classList.contains(KLASA)) return 'OK';
-      var b = document.createElement('button');
-      b.type = 'button'; // w form#formIPOM — bez tego przycisk wysłałby formularz
-      b.className = 'button ' + KLASA;
-      b.textContent = 'Wstaw wszystko z ogólnego';
-      b.addEventListener('click', function () { wstawWszystko(b); });
-      // Odstęp jak między przyciskami Serum (węzeł tekstowy, 3 px).
-      wzor.parentNode.insertBefore(document.createTextNode(' '), wzor.nextSibling);
-      wzor.parentNode.insertBefore(b, wzor.nextSibling.nextSibling);
+      // W tle, więc bez zasłony nad kartą: getHtml dokleił ją synchronicznie (zrzut 02.12:
+      // „.curtain 0 ms po wywołaniu: 1”). Cudzej, która była już przed wywołaniem, nie ruszamy.
+      if (!zaslona) { try { ser.curtainOff(); } catch (e) {} }
       return 'OK';
     };
   }
 
   wstrzyknijDoStrony(ipomWywiadStronie);
 
-  // Zgłoszenia z kodu strony: „O|…” wstawiono, „I|…” nic do zrobienia, „B|…” błąd.
+  // Zgłoszenia z kodu strony: „O|…” wstawiono, „I|…” nic do zrobienia (tylko log), „B|…” błąd.
   document.addEventListener('serum-ipom-wywiad', (e) => {
     const s = String(e.detail || '');
     const rodzaj = s.slice(0, 2);
     const tekst = /^[OIB]\|/.test(rodzaj) ? s.slice(2) : s;
     dbg('modIpomWywiad: ' + tekst);
-    const b = document.getElementsByClassName('serum-ui-wywiad-wszystko')[0];
-    const krotko = tekst.replace(/ \(odpowiedź .*\)$/, '');
+    if (rodzaj === 'I|') return;
+    const kotwica = document.getElementById('formIPOM')?.querySelector('button.x-diagnosisGeneralInterviewButton');
+    const krotko = tekst.replace(/ \((nowa|kopia), odpowiedź .*\)$/, '');
     const opcje = { durationMs: rodzaj === 'B|' ? 6000 : 3500 };
-    if (b?.isConnected) opcje.anchorRect = b.getBoundingClientRect();
+    if (kotwica?.isConnected && kotwica.getClientRects().length) opcje.anchorRect = kotwica.getBoundingClientRect();
     showToast(rodzaj === 'B|' ? 'Wywiad ogólny: ' + krotko : krotko.charAt(0).toUpperCase() + krotko.slice(1), opcje);
   });
 
@@ -2167,14 +2200,19 @@
       terminy = 'wyjątek: ' + (e?.message || e);
     }
     if (terminy !== 'OK') zrobione.push('terminy nowych wierszy NIEAKTYWNE — ' + terminy);
-    // „Wstaw wszystko z ogólnego” — też w kopii (rozpoznania dokłada się ręcznie).
-    let wywiad;
-    try {
-      wywiad = typeof uw.__serumUiIpomWywiad === 'function' ? uw.__serumUiIpomWywiad() : 'brak kodu strony';
-    } catch (e) {
-      wywiad = 'wyjątek: ' + (e?.message || e);
+    // Rozpoznania z „Wywiadu ogólnego” — przy tworzeniu IPOM-u: nowa karta i kopia
+    // (kopia też jest nowym IPOM-em; jej rozpoznania z kopiowanego zostają, wywiad dochodzi).
+    if (!idIpom) {
+      let wywiad;
+      try {
+        wywiad = typeof uw.__serumUiIpomWywiad === 'function'
+          ? uw.__serumUiIpomWywiad(pole('basicInformationNewIPOM') === 'N' ? 'kopia' : 'nowa')
+          : 'brak kodu strony';
+      } catch (e) {
+        wywiad = 'wyjątek: ' + (e?.message || e);
+      }
+      zrobione.push(wywiad === 'OK' ? 'wywiad ogólny pobierany w tle' : 'wywiad ogólny NIEAKTYWNY — ' + wywiad);
     }
-    if (wywiad !== 'OK') zrobione.push('„Wstaw wszystko z ogólnego” NIEAKTYWNE — ' + wywiad);
     if (!idIpom && pole('basicInformationNewIPOM') === 'N') {
       zrobione.unshift('kopia (Serum wypełnia ją z kopiowanego IPOM-u) — bez stratyfikacji i wizyty');
       dbg('modIpomKarta: ' + zrobione.join(', '));
