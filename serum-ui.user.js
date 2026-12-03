@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.171.0
+// @version      3.172.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
-// @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
+// @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
 // @match        https://*.serum.com.pl/*
 // @grant        GM_registerMenuCommand
 // @grant        GM_getValue
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.171.0';
+  const SCRIPT_VERSION = '3.172.0';
 
   // Uruchamia funkcję `fn` w kontekście strony (wstrzyknięty <script>), a nie
   // w kontekście, który Tampermonkey dał skryptowi. Domyślnie (bez @sandbox)
@@ -4330,21 +4330,23 @@
   // Dlatego ACR wchodzi tam od razu do tekstu wyników: do pola i do schowka.
   function dopiszAcrDoWynikow(text) {
     const w = wyliczWstawienieUacr(text, '');
-    if (!w) return text;
-    if (w.pomin) { dbg('ACR: nie wyliczam — ' + w.pomin + ' (Skopiuj ostatnie wyniki)'); return text; }
-    dbg('ACR: ' + uacrOpisZmiany(w) + ' (Skopiuj ostatnie wyniki)');
-    return text.slice(0, w.od) + w.wstaw + text.slice(w.doK);
+    if (w?.pomin) dbg('ACR: nie wyliczam — ' + w.pomin + ' (Skopiuj ostatnie wyniki)');
+    else if (w) {
+      dbg('ACR: ' + uacrOpisZmiany(w) + ' (Skopiuj ostatnie wyniki)');
+      text = text.slice(0, w.od) + w.wstaw + text.slice(w.doK);
+    }
+    const h = wyliczWstawienieHoma(text, '');
+    if (h?.pomin) dbg('HOMA-IR: nie wyliczam — ' + h.pomin + ' (Skopiuj ostatnie wyniki)');
+    else if (h) {
+      dbg('HOMA-IR: ' + homaOpisZmiany(h) + ' (Skopiuj ostatnie wyniki)');
+      text = text.slice(0, h.od) + h.wstaw + text.slice(h.doK);
+    }
+    return text;
   }
 
-  function uzupelnijUacr(opis, przed, skad) {
-    if (!opis?.isConnected) return;
+  // Podmiana opis.value[w.od, w.doK) na w.wstaw z zachowaniem cofania.
+  function wstawWyliczenieDoOpisu(opis, w) {
     const tekst = opis.value || '';
-    if (tekst === przed) { dbg('ACR: wklejenie (' + skad + ') — treść pola bez zmian'); return; }
-    const w = wyliczWstawienieUacr(tekst, przed);
-    // Jedna linia na wklejenie — potwierdzenie z życia, że wyzwalacz działa.
-    if (!w) { dbg('ACR: wklejenie (' + skad + ') — brak nowej pary albumina + kreatynina w moczu'); return; }
-    if (w.pomin) { dbg('ACR: nie wyliczam — ' + w.pomin); return; }
-
     const kursor = opis.selectionEnd;
     let wstawiono = false;
     // execCommand zachowuje cofanie (Ctrl+Z, jeden krok) i sam wysyła 'input';
@@ -4360,7 +4362,82 @@
     }
     const nowyKursor = kursor >= w.doK ? kursor + w.wstaw.length - (w.doK - w.od) : (kursor > w.od ? w.od + w.wstaw.length : kursor);
     opis.setSelectionRange(nowyKursor, nowyKursor);
-    dbg('ACR: ' + uacrOpisZmiany(w) + ' (' + skad + ')');
+  }
+
+  function uzupelnijUacr(opis, przed, skad) {
+    if (!opis?.isConnected) return;
+    const tekst = opis.value || '';
+    if (tekst === przed) { dbg('ACR: wklejenie (' + skad + ') — treść pola bez zmian'); return; }
+    const w = wyliczWstawienieUacr(tekst, przed);
+    // Jedna linia na wklejenie — potwierdzenie z życia, że wyzwalacz działa.
+    if (!w) dbg('ACR: wklejenie (' + skad + ') — brak nowej pary albumina + kreatynina w moczu');
+    else if (w.pomin) dbg('ACR: nie wyliczam — ' + w.pomin);
+    else {
+      wstawWyliczenieDoOpisu(opis, w);
+      dbg('ACR: ' + uacrOpisZmiany(w) + ' (' + skad + ')');
+    }
+    // 3.172: HOMA-IR — na treści już z ewentualnym ACR (osobny krok Ctrl+Z).
+    const h = wyliczWstawienieHoma(opis.value || '', przed);
+    if (h?.pomin) dbg('HOMA-IR: nie wyliczam — ' + h.pomin);
+    else if (h) {
+      wstawWyliczenieDoOpisu(opis, h);
+      dbg('HOMA-IR: ' + homaOpisZmiany(h) + ' (' + skad + ')');
+    }
+  }
+
+  // --- HOMA-IR z glukozy i insuliny na czczo (3.172) ---
+  // Blok glucoseInsulin (CONFIG_LAB.resultGroups, lab-to-serum tak samo):
+  //   Glukoza na czczo  5,2 mmol/l (3.9 - 5.5)
+  //   Glukoza 120 min  4,7 mmol/l (do 7.7)
+  //   Insulina  9.24 uU/ml (2.60 - 24.90) <<-------
+  //   Insulina po 120 min.  20.55 uU/ml
+  // Pod blokiem (ostatni kolejny wiersz Glukoza…/Insulina…), z pustym
+  // wierszem nad i pod — wzór użytkownika 03.12.2026: „HOMA-IR 2.14”.
+  // HOMA-IR = glukoza [mmol/l] × insulina [µU/ml] / 22,5 (mg/dl: / 405).
+  const HOMA_RE_GLU = /^[ \t]*glukoza na czczo[ \t]+([<>]?)[ \t]*(\d+(?:[.,]\d+)?)[ \t]*(mmol\/l|mg\/dl)(?![\p{L}])/imu;
+  // Sama „Insulina” lub „Insulina na czczo” — nie „Insulina po 120 min”.
+  const HOMA_RE_INS = /^[ \t]*insulina(?:[ \t]+na czczo)?[ \t]+([<>]?)[ \t]*(\d+(?:[.,]\d+)?)[ \t]*([µμu]i?u\/ml|mi?u\/l)(?![\p{L}])/imu;
+  const HOMA_NA_MMOL_L = { 'mmol/l': 1, 'mg/dl': 1 / 18 };
+  const HOMA_RE_WIERSZ_BLOKU = /^[ \t]*(?:glukoza|insulina)(?![\p{L}])/iu;
+  const HOMA_RE_JUZ = /(?<![\p{L}])homa(?![\p{L}])/iu;
+  const HOMA_NORMA = 2.5;
+
+  function wyliczWstawienieHoma(tekst, przed) {
+    const g = HOMA_RE_GLU.exec(tekst);
+    const i = HOMA_RE_INS.exec(tekst);
+    if (!g || !i) return null;
+    // Tylko świeżo wklejone wyniki — nie stare wiersze zastane w polu.
+    if (przed.includes(g[0].trim()) && przed.includes(i[0].trim())) return null;
+    const nowe = przed ? uacrZakresNowego(tekst, przed) : { od: 0, doK: tekst.length };
+    if (HOMA_RE_JUZ.test(tekst.slice(nowe.od, nowe.doK))) return { pomin: 'HOMA już jest w wynikach' };
+    if (g[1] || i[1]) return { pomin: 'wynik z „' + (g[1] || i[1]) + '” — wskaźnik nieokreślony' };
+
+    // Koniec bloku: od późniejszego z dwóch wierszy w dół, póki kolejne
+    // wiersze to Glukoza…/Insulina… (np. po 120 min).
+    let pozycja = tekst.indexOf('\n', Math.max(g.index + g[0].length, i.index + i[0].length));
+    if (pozycja < 0) pozycja = tekst.length;
+    while (pozycja < tekst.length) {
+      const nast = tekst.indexOf('\n', pozycja + 1);
+      const wiersz = tekst.slice(pozycja + 1, nast < 0 ? tekst.length : nast);
+      if (!HOMA_RE_WIERSZ_BLOKU.test(wiersz)) break;
+      pozycja = nast < 0 ? tekst.length : nast;
+    }
+    const dalej = tekst.slice(pozycja + 1);
+    const pierwszyPo = dalej.replace(/^\s+/, '').split('\n', 1)[0];
+    if (HOMA_RE_JUZ.test(pierwszyPo)) return { pomin: 'HOMA-IR już jest pod wynikami' };
+
+    const gluMmol = uacrLiczba(g[2]) * HOMA_NA_MMOL_L[g[3].toLowerCase()];
+    const ins = uacrLiczba(i[2]);
+    if (!(gluMmol > 0) || !(ins >= 0)) return { pomin: 'wartości nie do policzenia' };
+    const homa = gluMmol * ins / 22.5;
+    let wiersz = 'HOMA-IR ' + homa.toFixed(2) + '  (< ' + HOMA_NORMA + ')';
+    if (homa >= HOMA_NORMA) wiersz += UACR_ZNACZNIK;
+    const potrzebaPustegoPod = pozycja < tekst.length && /^[ \t]*\S/.test(dalej);
+    return { od: pozycja, doK: pozycja, wstaw: '\n\n' + wiersz + (potrzebaPustegoPod ? '\n' : ''), homa };
+  }
+
+  function homaOpisZmiany(h) {
+    return 'dopisano „' + h.wstaw.trim() + '” (' + h.homa.toFixed(3) + ')';
   }
 
   // --- AUTO LOGIN (osobny watcher) ---
