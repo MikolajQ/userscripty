@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.177.0
+// @version      3.178.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -1643,9 +1643,10 @@
       ? 'Można wystawić nowy IPOM: nowy rok i minęło ≥10 mies. (ostatni utworzony ' + w.ostatni + ipomZmianaOpis(w) + ')' +
         (kody.length ? '\nW rozpoznaniach (wizyta i historia): ' + kody.join(', ')
           : '\nW rozpoznaniach (wizyta i historia) brak kodów z listy IPOM')
-      : w.wRoku
+      : (w.wRoku
         ? 'IPOM w ' + w.rok + ' już był (ostatni utworzony ' + w.ostatni + ipomZmianaOpis(w) + ')'
-        : 'Jeszcze nie minęło 10 mies. od ostatniego utworzenia lub modyfikacji IPOM (utworzony ' + w.ostatni + ipomZmianaOpis(w) + ')' +
+        : 'Jeszcze nie minęło 10 mies. od ostatniego utworzenia lub modyfikacji IPOM (utworzony ' + w.ostatni + ipomZmianaOpis(w) + ')') +
+        // Nawiasy: druga linia dla OBU wariantów czerwonej (3.178 — wcześniej tylko „nie minęło”).
         '\nNastępny IPOM możliwy od ' + w.nastepny + ' (' + w.nastepnyPowod + ')';
     // Porównanie z własną kopią, nie z el.title: dymek jQuery UI Serum na czas
     // najechania czyści title (żeby nie było natywnego), a jego wstawienie
