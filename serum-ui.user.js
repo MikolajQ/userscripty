@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.175.0
+// @version      3.176.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.175.0';
+  const SCRIPT_VERSION = '3.176.0';
 
   // Uruchamia funkcję `fn` w kontekście strony (wstrzyknięty <script>), a nie
   // w kontekście, który Tampermonkey dał skryptowi. Domyślnie (bez @sandbox)
@@ -5349,7 +5349,8 @@
   rowStyle.textContent = 'td.serum-pacjent-hit { cursor: pointer; }' +
     ' #div_pole_historia_lista tr[onmouseover] { cursor: pointer; }' +
     ' #tab_zlecenia_lab tr.serum-lab-edytuj > td:not(.td_akcja) { cursor: pointer; }' +
-    ' #wize_sekcja_ipom tr.serum-ipom-edytuj > td:not(.td_akcja) { cursor: pointer; }';
+    ' #wize_sekcja_ipom tr.serum-ipom-edytuj > td:not(.td_akcja) { cursor: pointer; }' +
+    ' #ipomPrescriptedDrugs td.serum-lek-swiezy { background-color: rgba(76, 175, 80, 0.35) !important; }';
   document.documentElement.appendChild(rowStyle);
 
   // table.rows/tHead/tBodies to natywne, „gotowe” kolekcje przeglądarki —
@@ -5640,6 +5641,48 @@
     dbg('IPOM: klik wiersz → Edytuj');
     edytuj.click();
   }, true);
+
+  // --- LEKI PRZEPISANE (karta IPOM): „Wybierz” na zielono, gdy lek był ---
+  // --- przepisany w ciągu ostatnich 12 miesięcy                          ---
+  //
+  // Okno otwiera ipomjs (kod-serum/ipomjs-2026-11-05.js, .x-ipomPrescriptedDrugs):
+  // ser.openPopupAjax(…/ipom/prescriptedDrugsDataRefresh) → div#ipomPrescriptedDrugsList
+  // z table#ipomPrescriptedDrugs, potem $Q("#ipomPrescriptedDrugs").tablesorter
+  // (dateFormat "uk", kolumna 3 „Wybierz” bez sortowania). Kolumny: Lek, Ile razy
+  // przepisano, Ostatnio przepisano (dd-mm-rrrr), Wybierz (input.x-drugPrescriptedCheckbox).
+  // Każde otwarcie wczytuje tabelę na nowo (nowy element) — znaczymy raz na tabelę
+  // i liczbę wierszy. Sortowanie przenosi całe TR, więc klasa na TD jedzie z wierszem;
+  // klasa TD to dla obserwatora szum (isNoiseMutation) — bez dodatkowego ticka.
+  const lekiOznaczone = new WeakMap(); // tabela → liczba wierszy przy oznaczaniu
+
+  function modLekiPrzepisaneSwieze() {
+    const tabela = document.getElementById('ipomPrescriptedDrugs');
+    if (!tabela || lekiOznaczone.get(tabela) === tabela.rows.length) return;
+    lekiOznaczone.set(tabela, tabela.rows.length);
+    const nagl = tabela.tHead?.rows[0];
+    if (!nagl) return;
+    let kolData = -1;
+    for (let i = 0; i < nagl.cells.length; i++) {
+      if (/ostatnio\s+przepisano/i.test(nagl.cells[i].textContent)) { kolData = i; break; }
+    }
+    if (kolData < 0) { dbg('LEKI PRZEPISANE: brak kolumny „Ostatnio przepisano”'); return; }
+    const granica = new Date();
+    granica.setHours(0, 0, 0, 0);
+    granica.setFullYear(granica.getFullYear() - 1);
+    let n = 0;
+    for (const tb of tabela.tBodies) {
+      for (const r of tb.rows) {
+        const m = /(\d{2})-(\d{2})-(\d{4})/.exec(r.cells[kolData]?.textContent || '');
+        const cb = r.getElementsByClassName('x-drugPrescriptedCheckbox')[0];
+        const td = cb?.closest('td');
+        if (!td) continue;
+        const swiezy = !!m && new Date(+m[3], +m[2] - 1, +m[1]) >= granica;
+        td.classList.toggle('serum-lek-swiezy', swiezy);
+        if (swiezy) n++;
+      }
+    }
+    dbg('LEKI PRZEPISANE: ' + n + ' z ' + (tabela.rows.length - 1) + ' z ostatnich 12 mies.');
+  }
 
   // --- MINI PAGINACJA OBOK „FILTRUJ” (kopia paginacji z dołu listy wizyt) ---
   //
@@ -7042,6 +7085,7 @@
     ['modLabKopiujWyniki', modLabKopiujWyniki],
     ['modLabWierszEdytuj', modLabWierszEdytuj],
     ['modIpomWierszEdytuj', modIpomWierszEdytuj],
+    ['modLekiPrzepisaneSwieze', modLekiPrzepisaneSwieze],
     ['modZapiszDrukuj', modZapiszDrukuj],
     ['modPodgladWydrukuFokus', modPodgladWydrukuFokus],
     ['markPatientCells', markPatientCells],
