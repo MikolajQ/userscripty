@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.179.0
+// @version      3.180.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.179.0';
+  const SCRIPT_VERSION = '3.180.0';
 
   // Uruchamia funkcję `fn` w kontekście strony (wstrzyknięty <script>), a nie
   // w kontekście, który Tampermonkey dał skryptowi. Domyślnie (bez @sandbox)
@@ -358,6 +358,7 @@
     'serum-ui-clipboard-helper',
     'serum-ui-login-blokada',
     'serum-ui-ipom-etykieta',
+    'serum-ui-ipom-nastepny',
     'serum-ui-sms-kody',
   ]);
 
@@ -1293,6 +1294,7 @@
   wstrzyknijDoStrony(ipomStronie);
 
   const IPOM_ETYKIETA_ID = 'serum-ui-ipom-etykieta';
+  const IPOM_NASTEPNY_ID = 'serum-ui-ipom-nastepny';
   const ipomStyl = document.createElement('style');
   ipomStyl.textContent = '@keyframes serum-ui-ipom-miganie{0%,100%{opacity:1}50%{opacity:.15}}';
   document.documentElement.appendChild(ipomStyl);
@@ -1613,6 +1615,12 @@
     // Zielona też podaje kody w dymku (prośba użytkownika 30.11.2026).
     const kody = td && w && (!w.ile || w.zielona) ? ipomKodySugestii() : null;
     const kodySug = w && !w.ile ? kody : null;
+    // Czerwona: obok drobnym drukiem data następnego IPOM, bez najeżdżania (prośba 07.12).
+    const nastepny = td && w && w.ile && !w.zielona && w.nastepny ? 'następny ' + w.nastepny : '';
+    let el2 = document.getElementById(IPOM_NASTEPNY_ID);
+    if (!nastepny) {
+      el2?.remove();
+    }
     if (!td || !w || (!w.ile && !kodySug.length)) {
       el?.remove();
       ipomTryb = '';
@@ -1636,6 +1644,16 @@
       // więc zatrzymane tu zdarzenie go nie otwiera, a title zostaje.
       el.addEventListener('mouseover', (e) => e.stopPropagation());
       td.appendChild(el);
+    }
+    if (nastepny) {
+      if (!el2 || el2.previousElementSibling !== el) {
+        el2?.remove();
+        el2 = document.createElement('span');
+        el2.id = IPOM_NASTEPNY_ID;
+        el2.style.cssText = 'margin-left:5px;font:7pt/1 sans-serif;white-space:nowrap;vertical-align:1px';
+        el.after(el2);
+      }
+      if (el2.textContent !== nastepny) el2.textContent = nastepny;
     }
     const tytul = kodySug
       ? 'Warto rozważyć IPOM: pacjent nie ma jeszcze IPOM, a w rozpoznaniach (wizyta i historia) jest ' + kodySug.join(', ')
