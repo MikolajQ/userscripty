@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.178.0
+// @version      3.179.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
-// @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
+// @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
 // @match        https://*.serum.com.pl/*
 // @grant        GM_registerMenuCommand
 // @grant        GM_getValue
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.177.0';
+  const SCRIPT_VERSION = '3.179.0';
 
   // Uruchamia funkcję `fn` w kontekście strony (wstrzyknięty <script>), a nie
   // w kontekście, który Tampermonkey dał skryptowi. Domyślnie (bez @sandbox)
@@ -5351,7 +5351,8 @@
     ' #div_pole_historia_lista tr[onmouseover] { cursor: pointer; }' +
     ' #tab_zlecenia_lab tr.serum-lab-edytuj > td:not(.td_akcja) { cursor: pointer; }' +
     ' #wize_sekcja_ipom tr.serum-ipom-edytuj > td:not(.td_akcja) { cursor: pointer; }' +
-    ' #ipomPrescriptedDrugs tr.serum-lek-swiezy:not(:hover) > td { background-color: rgba(76, 175, 80, 0.35) !important; }';
+    ' #ipomPrescriptedDrugs tr.serum-lek-swiezy:not(:hover) > td { background-color: rgba(76, 175, 80, 0.35) !important; }' +
+    ' #ipomPrescriptedDrugs > tbody > tr > td { cursor: pointer; }';
   document.documentElement.appendChild(rowStyle);
 
   // table.rows/tHead/tBodies to natywne, „gotowe” kolekcje przeglądarki —
@@ -5683,6 +5684,31 @@
     }
     dbg('LEKI PRZEPISANE: ' + n + ' z ' + (tabela.rows.length - 1) + ' z ostatnich 12 mies.');
   }
+
+  // Klik w dowolne miejsce wiersza = klik w jego „Wybierz” (3.179). ipomjs nie
+  // wiąże zdarzeń z wierszami ani z checkboksami (tablesorter tylko z nagłówkami
+  // TH), a „Wstaw” czyta wyłącznie :checked z .list — wystarcza cb.click()
+  // (natywne przełączenie + click/change, jak myszą). Klik w sam checkbox lub
+  // inny element sterujący zostawiamy przeglądarce; zaznaczanie tekstu myszą
+  // i drugi klik podwójnego kliknięcia nie przełączają. Kursor: sam CSS (okno
+  // budowane od nowa przy każdym otwarciu) — zero kroku w ticku.
+  const LEK_WIERSZ = '#ipomPrescriptedDrugs > tbody > tr';
+
+  document.addEventListener('click', (event) => {
+    if (event.button !== 0 || event.detail > 1) return;
+    const t = event.target;
+    if (!(t instanceof Element)) return;
+    const row = t.closest(LEK_WIERSZ);
+    if (!row) return;
+    const sterujacy = t.closest('a, button, input, select, textarea, label');
+    if (sterujacy && row.contains(sterujacy)) return;
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && row.contains(sel.anchorNode)) return;
+    const cb = row.getElementsByClassName('x-drugPrescriptedCheckbox')[0];
+    if (!cb || cb.disabled) return;
+    cb.click();
+    dbg('LEKI PRZEPISANE: klik wiersz → Wybierz ' + (cb.checked ? 'zaznaczony' : 'odznaczony'));
+  }, true);
 
   // --- MINI PAGINACJA OBOK „FILTRUJ” (kopia paginacji z dołu listy wizyt) ---
   //
