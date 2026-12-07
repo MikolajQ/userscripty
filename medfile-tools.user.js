@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Medfile — narzędzia (wizyty, zalecenia, badania.pl)
 // @namespace    medfile-tools
-// @version      5.9
+// @version      5.10
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/medfile-tools.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/medfile-tools.user.js
 // @description  Połączone skrypty do Medfile: auto-rozwijanie wizyt w podglądzie, generowanie i wysyłka zaleceń jako PDF DL bezpośrednio z pola bez pośrednictwa druku Medfile i bez okna potwierdzenia (dane pacjenta czytane wprost z karty; zapis pliku przez lokalny odbiornik HTTP pdf-receiver.py, żeby ominąć kaprysy przeglądarkowego pobierania), szablony badań w Badania.pl, strzałki podziału stron w polu Zalecenia (dokładne — ten sam silnik składu co finalny PDF). ukrywanie nieużywanych sekcji karty wizyty (Objawy, Badania specjalistyczne, Leczenie), pływający przycisk "Zapisz zmiany", który trzyma pozycję przewijania, otwiera z powrotem podgląd wizyt, cytuje komunikat serwera po zapisie i ostrzega przed wyjściem z niezapisanymi zmianami, pozwala przewijać kartę wizyty przy otwartym podglądzie. Jeden wspólny MutationObserver zamiast sześciu osobnych.
@@ -735,7 +735,9 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
     // Buduje listę "linii" (treść + puste) z surowego tekstu pola Zalecenia,
     // każda opatrzona przesunięciem znakowym w ORYGINALNYM tekście, żeby
     // moduł strzałek mógł zmapować złamanie strony z powrotem na pozycję
-    // w textarea.
+    // w textarea. Linie treści niosą też indeks pierwszej linii swojego
+    // akapitu (akapitOd) i to, czy akapit jest nagłówkiem (naglowek) —
+    // potrzebne regule "nagłówek trzyma się treści pod nim" w lamStrony().
     function podzielTresc(doc, tekst, fontSize, maxWidth) {
       const akapity = tekst.split('\n');
       const linie = [];
@@ -745,15 +747,80 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
           linie.push({ text: '', blank: true, offset });
         } else {
           const wrapped = wrapText(doc, akapit, fontSize, maxWidth);
+          const akapitOd = linie.length;
+          const naglowek = jestNaglowkiem(akapit, wrapped.length);
           let used = 0;
           for (const w of wrapped) {
-            linie.push({ text: w, blank: false, offset: offset + used });
+            linie.push({ text: w, blank: false, offset: offset + used, akapitOd, naglowek });
             used += w.length;
           }
         }
         offset += akapit.length + 1;
       }
       return linie;
+    }
+
+    // Nagłówek = krótki akapit zakończony dwukropkiem, który zapowiada to,
+    // co jest pod nim: "Badania kontrolne w listopadzie:", "06.08.2026:".
+    // Limit długości odsiewa zwykłe akapity, które przypadkiem kończą się
+    // dwukropkiem — przenoszenie ich na nową stronę zostawiałoby dziurę.
+    const NAGLOWEK_MAX_LINII = 3;
+    function jestNaglowkiem(akapit, liczbaLinii) {
+      return liczbaLinii <= NAGLOWEK_MAX_LINII && akapit.trimEnd().endsWith(':');
+    }
+
+    // Rozkłada linie jednej sekcji na strony i zwraca indeksy linii, od
+    // których zaczyna się KAŻDA kolejna strona. Jedno źródło prawdy dla
+    // rysowania PDF-u (rysujTresc) i strzałek podglądu (zlamaniaStron) —
+    // podgląd nie może się rozjechać z wydrukiem.
+    //
+    // Reguła "trzymaj z następnym": nagłówek nie zostaje sam na dole strony,
+    // odcięty od listy, którą zapowiada. Gdyby strona łamała się tuż po nim
+    // (także po pustych wierszach pod nim), łamiemy PRZED nim i nagłówek
+    // przechodzi na nową stronę razem z treścią. Wyjątek: nagłówek, który
+    // sam otwiera bieżącą stronę — przeniesienie zostawiłoby ją pustą.
+    function lamStrony(linie, yStart) {
+      const lineH = mm(FONT_SIZE);
+      const usableBottom = PAGE_H - MARGIN;
+      const poczatki = [];
+      let poczatekStrony = 0;
+      let y = yStart;
+      for (let i = 0; i < linie.length; i++) {
+        if (y + lineH > usableBottom) {
+          const k = przedNaglowkiem(linie, i, poczatekStrony);
+          poczatki.push(k);
+          poczatekStrony = k;
+          // linie k..i-1 (nagłówek i puste wiersze pod nim) zjeżdżają na
+          // nową stronę razem z linią i — najwyżej PRZENIES_MAX_LINII, więc
+          // zmieszczą się z zapasem, a poprzednia strona zostaje prawie pełna
+          y = MARGIN + (i - k) * lineH;
+        }
+        y += lineH;
+      }
+      return poczatki;
+    }
+
+    // Najwięcej linii, jakie reguła może przenieść na nową stronę (nagłówek,
+    // puste wiersze pod nim, ewentualnie nagłówek nad nim). Ogranicza
+    // łańcuchy nagłówków jeden pod drugim — bez limitu każda strona takiego
+    // ciągu dostawałaby po jednej linii, a reszta zjeżdżałaby dalej.
+    const PRZENIES_MAX_LINII = 8;
+
+    // Od której linii naprawdę zacząć nową stronę, gdy linia i już się nie
+    // mieści. Cofa się przez puste wiersze; jeśli trafi na nagłówek, przesuwa
+    // złamanie na początek jego akapitu — i sprawdza dalej, bo nad nagłówkiem
+    // może stać kolejny (np. data, a pod nią "Badania kontrolne:").
+    function przedNaglowkiem(linie, i, poczatekStrony) {
+      let k = i;
+      for (;;) {
+        let j = k - 1;
+        while (j > poczatekStrony && linie[j].blank) j--;
+        const l = linie[j];
+        if (!l || l.blank || !l.naglowek) return k;
+        const od = l.akapitOd;
+        if (od <= poczatekStrony || i - od > PRZENIES_MAX_LINII) return k;
+        k = od;
+      }
     }
 
     // Wysokość nagłówka (lewa kolumna: stałe dane praktyki; prawa: dane
@@ -803,22 +870,16 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
     // znakowych, na których zaczyna się każda KOLEJNA strona (od 2 wzwyż)
     // — w tym wymuszone złamanie na starcie sekcji "Badania do wykonania".
     function zlamaniaStron(doc, tekst, prawyLiczbaLinii) {
-      const lineH = mm(FONT_SIZE);
-      const usableBottom = PAGE_H - MARGIN;
       const zlamania = [];
 
       podzielNaSekcje(tekst).forEach((sekcja, i) => {
         if (i > 0) zlamania.push(sekcja.startOffset);
         const linie = podzielTresc(doc, sekcja.tekst, FONT_SIZE, CONTENT_W);
-        let y = i === 0
+        const yStart = i === 0
           ? yPoczatekTresci(prawyLiczbaLinii)
           : wysokoscNaglowka(prawyLiczbaLinii) + mm(FONT_SIZE) * 2;
-        for (const l of linie) {
-          if (y + lineH > usableBottom) {
-            zlamania.push(sekcja.startOffset + l.offset);
-            y = MARGIN;
-          }
-          y += lineH;
+        for (const k of lamStrony(linie, yStart)) {
+          zlamania.push(sekcja.startOffset + linie[k].offset);
         }
       });
       return zlamania;
@@ -886,19 +947,19 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var n,r,i,a,
     // pozycję Y tuż po ostatniej narysowanej linii.
     function rysujTresc(doc, tekst, yStart) {
       const linie = podzielTresc(doc, tekst, FONT_SIZE, CONTENT_W);
+      const noweStrony = new Set(lamStrony(linie, yStart));
       const lineH = mm(FONT_SIZE);
-      const usableBottom = PAGE_H - MARGIN;
       let y = yStart;
       doc.setFont('DejaVuSans', 'normal');
       doc.setFontSize(FONT_SIZE);
-      for (const l of linie) {
-        if (y + lineH > usableBottom) {
+      linie.forEach((l, i) => {
+        if (noweStrony.has(i)) {
           doc.addPage([PAGE_W, PAGE_H]);
           y = MARGIN;
         }
         if (!l.blank) doc.text(l.text, MARGIN, y);
         y += lineH;
-      }
+      });
       return y;
     }
 
