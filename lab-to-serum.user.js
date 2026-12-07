@@ -1,13 +1,11 @@
 // ==UserScript==
 // @name         Kopiowanie wyników badań → Serum (BADANIE PRZEDMIOTOWE)
 // @namespace    local.lab-to-serum
-// @version      0.6.32
+// @version      0.7.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/lab-to-serum.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/lab-to-serum.user.js
-// @description  Automatycznie kopiuje wyniki badań ze strony laboratorium do schowka
-// @match        https://10.1.1.140/*
-// @match        http://10.1.1.140/*
-// @match        https://gniew.lab-online.pl/*
+// @description  Automatycznie kopiuje wyniki badań z Multilabu do schowka — pod dowolnym adresem (Multilab rozpoznawany po stronie, nie po domenie)
+// @match        *://*/*
 // @grant        GM_setClipboard
 // @grant        GM_registerMenuCommand
 // @run-at       document-idle
@@ -24,7 +22,7 @@
     retryIntervalMs: 1_000,
     showManualButtons: true,
     lab: {
-      // Multilab (10.1.1.140 w przychodni, gniew.lab-online.pl z zewnątrz) — tabela „Wynik badania diagnostycznego” (Nazwa / Jednostka / Wartość / Normy)
+      // Multilab (dowolna instalacja, zob. toMultilab()) — tabela „Wynik badania diagnostycznego” (Nazwa / Jednostka / Wartość / Normy)
       resultsHeading: 'Wynik badania diagnostycznego',
       patientHeading: 'Dane pacjenta',
       includePatientInfo: true,
@@ -2021,7 +2019,28 @@
     );
   }
 
+  // Skrypt jest uniwersalny: pasuje do każdej strony (@match *://*/*), a tu
+  // od razu się wycofuje, jeśli to nie Multilab. Działa więc pod każdym
+  // adresem (10.1.1.140 w przychodni, gniew.lab-online.pl z zewnątrz,
+  // kolejne pracownie) bez dopisywania domen do nagłówka — wcześniej brak
+  // jednej domeny wyglądał jak awaria: Enter niczego nie kopiował.
+  //
+  // Rozpoznanie: tytuł strony z „Multilab” (obie znane instalacje mają
+  // „Multilab v5.0”). W zapasie, gdyby jakaś instalacja miała własny tytuł:
+  // formularz PRADO (pola ctl0$…, na nim stoi Multilab) z polem „Pacjent /
+  // Pesel”. Sama ścieżka /page,… nie wystarcza — ma ją też np. Pharmindex.
+  // Na zwykłej stronie koszt to test tytułu i jedno querySelector: żadnego
+  // przycisku, skrótu klawiszowego, pozycji w menu ani obserwatorów.
+  function toMultilab() {
+    if (/multilab/i.test(document.title)) return true;
+    if (!document.querySelector('[name^="ctl0$"]')) return false;
+    return normalizeText(document.body?.textContent || '')
+      .toLowerCase()
+      .includes(CONFIG.lab.patientSearchLabel.toLowerCase());
+  }
+
   function boot() {
+    if (!toMultilab()) return;
     watchPatientSearchField();
     const copyWithGesture = () =>
       copyFromLab({
