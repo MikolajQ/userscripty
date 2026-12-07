@@ -1,12 +1,13 @@
 // ==UserScript==
 // @name         Kopiowanie wyników badań → Serum (BADANIE PRZEDMIOTOWE)
 // @namespace    local.lab-to-serum
-// @version      0.6.31
+// @version      0.6.32
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/lab-to-serum.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/lab-to-serum.user.js
 // @description  Automatycznie kopiuje wyniki badań ze strony laboratorium do schowka
 // @match        https://10.1.1.140/*
 // @match        http://10.1.1.140/*
+// @match        https://gniew.lab-online.pl/*
 // @grant        GM_setClipboard
 // @grant        GM_registerMenuCommand
 // @run-at       document-idle
@@ -23,7 +24,7 @@
     retryIntervalMs: 1_000,
     showManualButtons: true,
     lab: {
-      // Strona 10.1.1.140 — tabela „Wynik badania diagnostycznego” (Nazwa / Jednostka / Wartość / Normy)
+      // Multilab (10.1.1.140 w przychodni, gniew.lab-online.pl z zewnątrz) — tabela „Wynik badania diagnostycznego” (Nazwa / Jednostka / Wartość / Normy)
       resultsHeading: 'Wynik badania diagnostycznego',
       patientHeading: 'Dane pacjenta',
       includePatientInfo: true,
