@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.182.0
+// @version      3.183.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
-// @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
+// @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
 // @match        https://*.serum.com.pl/*
 // @grant        GM_registerMenuCommand
 // @grant        GM_getValue
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.182.0';
+  const SCRIPT_VERSION = '3.183.0';
 
   // =====================================================================
   // MODUŁ: „Sesja wygasła - rozpocznij od nowa” (/serum-web/no-session)
@@ -5392,6 +5392,7 @@
     ' #wize_sekcja_ipom tr.serum-ipom-edytuj > td:not(.td_akcja) { cursor: pointer; }' +
     ' #ipomPrescriptedDrugs tr.serum-lek-swiezy:not(:hover) > td { background-color: rgba(76, 175, 80, 0.35) !important; }' +
     ' #ipomPrescriptedDrugs > tbody > tr > td { cursor: pointer; }' +
+    ' #templateIPOM table.list > tbody > tr > td:not(:last-child) { cursor: pointer; }' +
     // Zaznaczony „Wybierz” (3.182): kolor wiersza samym CSS (:has + :checked) —
     // działa przy kliku w wiersz, w sam checkbox i po każdej zmianie Serum, bez
     // JS i bez ticka. Inwersja kolorów (invert(100%), zob. modIpomEtykieta):
@@ -5755,6 +5756,33 @@
     if (!cb || cb.disabled) return;
     cb.click();
     dbg('LEKI PRZEPISANE: klik wiersz → Wybierz ' + (cb.checked ? 'zaznaczony' : 'odznaczony'));
+  }, true);
+
+  // --- SZABLONY IPOM (okno „Wizyty kontrolne”, #templateIPOM): klik w wiersz → Wstaw (3.183) ---
+  // Dane: ipom-szablony-diag 08.12.2026 (~/serum-audyt, struktura/ipom.md):
+  //   div#templateIPOM.popup-window > … > table.list > tbody > tr (bez klas i zdarzeń)
+  //     > 5 × td (L.p, nazwa, personel, tworzący, data), td.1 z
+  //       <button onclick="ser.ipom.templateAddIPOM(id)">Wstaw</button>
+  //       <button onclick="f_wiz_usun_sza_ipom(id)">Usun</button>  ← kasuje BEZ pytania
+  // Okno budowane od nowa przy każdym otwarciu (openPopupAjax) — kursor samym CSS,
+  // zero pracy w ticku. Komórka akcji jest w całości pominięta: chybiony klik obok
+  // „Usun” nie może wstawić szablonu (pytanie o nadpisanie serum-ui potwierdza sam).
+  document.addEventListener('click', (event) => {
+    if (event.button !== 0 || event.detail > 1) return;
+    const t = event.target;
+    if (!(t instanceof Element)) return;
+    const cell = t.closest('#templateIPOM table.list > tbody > tr > td');
+    if (!cell) return;
+    const row = cell.parentElement;
+    if (cell === row.lastElementChild || cell.getElementsByTagName('button')[0]) return;
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && row.contains(sel.anchorNode)) return;
+    const wstaw = row.querySelector('button[onclick^="ser.ipom.templateAddIPOM("]');
+    if (!wstaw || wstaw.disabled) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dbg('SZABLONY IPOM: klik wiersz → Wstaw (' + wstaw.getAttribute('onclick').slice(25, -1) + ')');
+    wstaw.click();
   }, true);
 
   // --- MINI PAGINACJA OBOK „FILTRUJ” (kopia paginacji z dołu listy wizyt) ---
