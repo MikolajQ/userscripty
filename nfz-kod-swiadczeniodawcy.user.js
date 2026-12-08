@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NFZ — kod świadczeniodawcy przy logowaniu
 // @namespace    local.nfz-kod-swiadczeniodawcy
-// @version      1.2.0
+// @version      1.3.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/nfz-kod-swiadczeniodawcy.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/nfz-kod-swiadczeniodawcy.user.js
 // @description  Logowanie NFZ (dt.nfz.gov.pl): sam wybiera zapamiętany oddział i typ kontrahenta (zapamiętuje ręczny wybór) i wpisuje kod świadczeniodawcy oraz login (zapamiętany przy logowaniu); hasło podaje Firefox. Kod ustawia się z menu menedżera skryptów (Violentmonkey).
@@ -130,6 +130,11 @@
   async function start() {
     zapamietujRecznie();
     zapamietujLogin();
+    // Co wypełnił Firefox przed wyborem list (strona wyczyści to przy change).
+    const lp = document.querySelector(LOGIN), hp = document.querySelector(HASLO);
+    const przed = { login: lp ? lp.value : '', haslo: hp ? hp.value : '' };
+    LOG('przed wyborem: login', przed.login ? 'wypełniony' : 'pusty', lp && lp.disabled ? '(disabled)' : '',
+        '| hasło', przed.haslo ? 'wypełnione' : 'puste', hp && hp.disabled ? '(disabled)' : '');
     for (const l of LISTY) {
       const tekst = GM_getValue(l.klucz, '');
       if (!tekst) { LOG('brak zapamiętanego', l.klucz, '— wybierz ręcznie raz'); break; }
@@ -139,6 +144,9 @@
       LOG('wybrano', l.klucz, '=', s.options[s.selectedIndex].text.trim());
     }
     await wpiszKod();
+    // Odtwarzamy wpisane przez Firefoksa, jeśli strona wyczyściła (tylko w to samo pole).
+    if (przed.login && lp && !lp.value) { lp.value = przed.login; LOG('odtworzono login z Firefoksa'); }
+    if (przed.haslo && hp && !hp.value) { hp.value = przed.haslo; LOG('odtworzono hasło z Firefoksa'); }
     await wpiszLogin();
   }
 
