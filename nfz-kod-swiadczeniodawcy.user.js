@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NFZ — kod świadczeniodawcy przy logowaniu
 // @namespace    local.nfz-kod-swiadczeniodawcy
-// @version      1.3.0
+// @version      1.4.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/nfz-kod-swiadczeniodawcy.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/nfz-kod-swiadczeniodawcy.user.js
 // @description  Logowanie NFZ (dt.nfz.gov.pl): sam wybiera zapamiętany oddział i typ kontrahenta (zapamiętuje ręczny wybór) i wpisuje kod świadczeniodawcy oraz login (zapamiętany przy logowaniu); hasło podaje Firefox. Kod ustawia się z menu menedżera skryptów (Violentmonkey).
@@ -112,6 +112,15 @@
       pole.dispatchEvent(new Event('change', { bubbles: true }));
     }
     const haslo = document.querySelector(HASLO);
+    // Firefox wypełnia hasła przy wczytaniu tylko w aktywnych polach (u nas disabled)
+    // i ponownie, gdy w DOM pojawi się pole hasła — wkładamy więc to samo pole
+    // jeszcze raz (ten sam element, handlery strony zostają).
+    if (haslo && !haslo.value) {
+      const rodzic = haslo.parentNode, nast = haslo.nextSibling;
+      rodzic.removeChild(haslo);
+      rodzic.insertBefore(haslo, nast);
+      LOG('pole hasła wstawione ponownie');
+    }
     if (haslo) haslo.focus();
     setTimeout(() => LOG('login', pole.value ? 'jest' : 'pusty', '| hasło', haslo && haslo.value ? 'wypełnione' : 'puste'), 1500);
   }
