@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         NFZ — kod świadczeniodawcy przy logowaniu
 // @namespace    local.nfz-kod-swiadczeniodawcy
-// @version      1.1.0
+// @version      1.2.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/nfz-kod-swiadczeniodawcy.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/nfz-kod-swiadczeniodawcy.user.js
-// @description  Logowanie NFZ (dt.nfz.gov.pl): sam wybiera zapamiętany oddział i typ kontrahenta (zapamiętuje ręczny wybór) i wpisuje kod świadczeniodawcy. Kod ustawia się z menu menedżera skryptów (Violentmonkey).
+// @description  Logowanie NFZ (dt.nfz.gov.pl): sam wybiera zapamiętany oddział i typ kontrahenta (zapamiętuje ręczny wybór) i wpisuje kod świadczeniodawcy oraz login (zapamiętany przy logowaniu); hasło podaje Firefox. Kod ustawia się z menu menedżera skryptów (Violentmonkey).
 // @match        https://dt.nfz.gov.pl/ap-idp-mfa/user/auth/*
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -22,6 +22,9 @@
   // id/name pól ("FFFRAX…") wyglądają na generowane, więc szukamy po układzie formularza.
   const FORM = 'form.auth-login-form';
   const SELEKTOR = FORM + ' .auth-swiad input.login';
+  const KLUCZ_LOGIN = 'nfz_login';
+  const LOGIN = FORM + ' input[name="FFFRAXlogin"]';
+  const HASLO = FORM + ' input[type="password"]';
   // Listy: oddział wojewódzki, potem typ kontrahenta (druga ukryta do wyboru pierwszej).
   // Wartości opcji są zaszyfrowane (np. "Nj3ypMijiB4-"), więc wybieramy po tekście.
   const LISTY = [
@@ -37,6 +40,11 @@
     if (kod === null) return;
     GM_setValue(KLUCZ, kod.trim());
     if (pole && kod.trim()) pole.value = kod.trim();
+  });
+
+  GM_registerMenuCommand('Ustaw login', () => {
+    const l = prompt('Login (puste = nie wpisuj):', GM_getValue(KLUCZ_LOGIN, ''));
+    if (l !== null) GM_setValue(KLUCZ_LOGIN, l.trim());
   });
 
   GM_registerMenuCommand('Zapomnij wybór oddziału i typu', () => {
@@ -90,8 +98,38 @@
     LOG('kod', pole ? (pole.value ? 'jest' : 'pusty') : 'pole niedostępne');
   }
 
+  // Strona przy każdej zmianie listy czyści pola tekstowe i hasło (clerr/clp),
+  // a przy wczytaniu login/hasło są disabled — Firefox ich wtedy nie wypełnia.
+  // Login wpisujemy sami; hasło zostaje Firefoksowi.
+  async function wpiszLogin() {
+    const login = GM_getValue(KLUCZ_LOGIN, '');
+    if (!login) { LOG('brak zapamiętanego loginu — zaloguj się raz ręcznie'); return; }
+    const pole = await czekaj(() => { const p = document.querySelector(LOGIN); return widoczny(p) && p; });
+    if (!pole) { LOG('pole loginu niedostępne'); return; }
+    if (!pole.value) {
+      pole.value = login;
+      // change (bez input — input otwiera autouzupełnianie strony), żeby Firefox mógł dobrać hasło.
+      pole.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    const haslo = document.querySelector(HASLO);
+    if (haslo) haslo.focus();
+    setTimeout(() => LOG('login', pole.value ? 'jest' : 'pusty', '| hasło', haslo && haslo.value ? 'wypełnione' : 'puste'), 1500);
+  }
+
+  // Login zapamiętujemy przy wysłaniu formularza (to, czym faktycznie się logujesz).
+  function zapamietujLogin() {
+    const f = document.querySelector(FORM);
+    if (!f) return;
+    f.addEventListener('submit', () => {
+      const p = document.querySelector(LOGIN);
+      const v = p && p.value.trim();
+      if (v && v !== GM_getValue(KLUCZ_LOGIN, '')) { GM_setValue(KLUCZ_LOGIN, v); LOG('zapamiętano login'); }
+    }, true);
+  }
+
   async function start() {
     zapamietujRecznie();
+    zapamietujLogin();
     for (const l of LISTY) {
       const tekst = GM_getValue(l.klucz, '');
       if (!tekst) { LOG('brak zapamiętanego', l.klucz, '— wybierz ręcznie raz'); break; }
@@ -101,6 +139,7 @@
       LOG('wybrano', l.klucz, '=', s.options[s.selectedIndex].text.trim());
     }
     await wpiszKod();
+    await wpiszLogin();
   }
 
   if (document.querySelector(FORM)) { start(); return; }
