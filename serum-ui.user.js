@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.183.0
+// @version      3.184.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
-// @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
+// @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, ponowne logowanie po błędzie 404 serwera przy logowaniu (odliczanie, najwyżej 3 próby), sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
 // @match        https://*.serum.com.pl/*
 // @grant        GM_registerMenuCommand
 // @grant        GM_getValue
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.183.0';
+  const SCRIPT_VERSION = '3.184.0';
 
   // =====================================================================
   // MODUŁ: „Sesja wygasła - rozpocznij od nowa” (/serum-web/no-session)
@@ -351,6 +351,136 @@
     }
   })();
 
+  // Licznik serii prób auto-logowania — wspólny dla AUTO LOGIN (bootLogin,
+  // tam opis bezpiecznika) i modułu błędu 404 po logowaniu niżej.
+  const AUTO_LOGIN_PROBY_KEY = 'serum_auto_login_proby_v1';
+  const AUTO_LOGIN_MAX_PROB = 3;
+  const AUTO_LOGIN_SERIA_OKNO_MS = 5 * 60_000;
+
+  // =====================================================================
+  // MODUŁ: „HTTP Status 404 – Not Found” po logowaniu (/dpls/rm/gateway1)
+  // 10.12.2026 07:36: POST logowania na /dpls/rm/gateway1 zwrócił gołą
+  // stronę Tomcata (tytuł i <h1> „HTTP Status 404 – Not Found”, zero
+  // skryptów) — awaria po stronie Serum, raz bez tunelu, raz przez tunel.
+  // F5 nie pomaga: wysyła ten sam POST z już zużytym jednorazowym biletem
+  // MFA (nagłówek X-MFA-Bilet → p_kodautoryzacyjny, serum-web/mfa/js/mfa.js).
+  // Pomogło dopiero świeże logowanie ze strony głównej (07:39).
+  // Tu: odliczanie i powrót na „/” przez location.replace (wpis z POST-em
+  // znika z historii, więc F5 i „Wstecz” go nie powtórzą) — AUTO LOGIN
+  // loguje od nowa. Odstępy rosną (20 s, potem 60 s), żeby nie dobijać
+  // przeciążonego serwera. Limit = licznik serii AUTO LOGIN: po
+  // AUTO_LOGIN_MAX_PROB próbach zostajemy na stronie z komunikatem
+  // i przyciskiem — sami nic więcej nie wysyłamy.
+  // Opis przebiegu logowania: serum-struktura struktura/logowanie.md.
+  // =====================================================================
+  (function serumLogowanie404Module() {
+    if (location.pathname !== '/dpls/rm/gateway1') return;
+
+    const BANER_ID = 'serum-ui-login-404';
+    const ODSTEP_S = [20, 60];
+
+    function probyWSerii() {
+      try {
+        const dane = JSON.parse(localStorage.getItem(AUTO_LOGIN_PROBY_KEY) || 'null');
+        const n = Number(dane?.n) || 0;
+        const od = Date.now() - (Number(dane?.t) || 0);
+        return n && od >= 0 && od <= AUTO_LOGIN_SERIA_OKNO_MS ? n : 0;
+      } catch (_) { return 0; }
+    }
+
+    function przycisk(tekst, akcja) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = tekst;
+      Object.assign(b.style, {
+        flex: '0 0 auto',
+        padding: '5px 12px',
+        border: '1px solid rgba(255,255,255,.6)',
+        borderRadius: '5px',
+        background: 'transparent',
+        color: '#fff',
+        font: 'inherit',
+        cursor: 'pointer',
+      });
+      b.addEventListener('click', akcja);
+      return b;
+    }
+
+    function boot() {
+      if (!/^HTTP Status 404\b/.test(document.title || '')) return;
+      if (document.getElementById(BANER_ID)) return;
+
+      const n = probyWSerii();
+      const baner = document.createElement('div');
+      baner.id = BANER_ID; // patrz OWN_UI_IDS
+      Object.assign(baner.style, {
+        position: 'fixed',
+        zIndex: '2147483647',
+        left: '0',
+        right: '0',
+        top: '0',
+        padding: '10px 16px',
+        color: '#fff',
+        font: '600 13px/1.45 system-ui, -apple-system, sans-serif',
+        boxShadow: '0 2px 10px rgba(0,0,0,.35)',
+        display: 'flex',
+        alignItems: 'center',
+        gap: '14px',
+      });
+      const tresc = document.createElement('span');
+      tresc.style.flex = '1';
+
+      function doLogowania(zrodlo) {
+        dbg('logowanie 404: powrót na stronę logowania (' + zrodlo + ')');
+        location.replace(location.origin + '/');
+      }
+
+      if (n >= AUTO_LOGIN_MAX_PROB) {
+        baner.style.background = '#c62828';
+        tresc.textContent =
+          'Serum ' + n + ' razy z rzędu nie wpuściło po zalogowaniu (błąd 404 po stronie serwera). ' +
+          'Auto-logowanie wstrzymane — spróbuj za kilka minut.';
+        baner.append(tresc, przycisk('Zaloguj ponownie', () => {
+          try { localStorage.removeItem(AUTO_LOGIN_PROBY_KEY); } catch (_) {}
+          doLogowania('przycisk po wyczerpaniu prób');
+        }));
+        document.body.appendChild(baner);
+        dbg('logowanie 404: ' + n + ' prób w serii — bez ponawiania');
+        return;
+      }
+
+      let zostalo = ODSTEP_S[Math.min(Math.max(n - 1, 0), ODSTEP_S.length - 1)];
+      const pokaz = () => {
+        tresc.textContent =
+          'Serum nie wpuściło po zalogowaniu (błąd 404 po stronie serwera, odświeżanie nie pomoże). ' +
+          'Ponowne logowanie za ' + zostalo + ' s (próba ' + (n + 1) + ' z ' + AUTO_LOGIN_MAX_PROB + ').';
+      };
+      const timer = setInterval(() => {
+        zostalo -= 1;
+        if (zostalo > 0) { pokaz(); return; }
+        clearInterval(timer);
+        doLogowania('po odliczaniu');
+      }, 1000);
+      baner.style.background = '#e65100';
+      pokaz();
+      const anuluj = przycisk('Anuluj', () => {
+        clearInterval(timer);
+        tresc.textContent = 'Ponowne logowanie anulowane.';
+        anuluj.remove();
+        dbg('logowanie 404: odliczanie anulowane');
+      });
+      baner.append(tresc, przycisk('Zaloguj teraz', () => { clearInterval(timer); doLogowania('przycisk'); }), anuluj);
+      document.body.appendChild(baner);
+      dbg('logowanie 404: ' + n + ' prób w serii — ponowienie za ' + zostalo + ' s');
+    }
+
+    // Zawsze odroczone: boot() woła dbg(), a stałe logu są zadeklarowane
+    // dalej w pliku — synchroniczne wywołanie w trakcie tego IIFE trafiłoby
+    // na TDZ i wywróciło cały skrypt.
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });
+    else setTimeout(boot, 0);
+  })();
+
   // =====================================================================
   // Reszta: UI automatyzacja (dawniej serum-ui.user.js), start dopiero
   // gdy <body> jest dostępne — patrz start() na końcu pliku.
@@ -378,6 +508,7 @@
     'serum-ui-lab-copy-btn',
     'serum-ui-clipboard-helper',
     'serum-ui-login-blokada',
+    'serum-ui-login-404',
     'serum-ui-ipom-etykieta',
     'serum-ui-ipom-nastepny',
     'serum-ui-sms-kody',
@@ -4539,8 +4670,8 @@
     // Licznik zeruje się, gdy jesteśmy już w aplikacji (istnieje zegar sesji
     // span#czas_sesji_pozostaly_info), więc zostają w nim wyłącznie próby
     // NIEUDANE POD RZĄD.
-    const PROBY_KEY = 'serum_auto_login_proby_v1';
-    const MAX_PROB = 3;
+    const PROBY_KEY = AUTO_LOGIN_PROBY_KEY;
+    const MAX_PROB = AUTO_LOGIN_MAX_PROB;
     // localStorage, nie sessionStorage: pętla przechodzi przez przeładowania
     // strony, a blokada ma obowiązywać też w nowo otwartej karcie — inaczej
     // pierwsza rzecz, jaką zrobi użytkownik po zablokowaniu (otworzy Serum na
@@ -4550,7 +4681,7 @@
     // normalna praca (logowanie rano, potem po przerwie), a nie seria —
     // stary licznik przepada, żeby blokada nie „narastała” przez tygodnie
     // z pojedynczych, niezwiązanych ze sobą logowań.
-    const SERIA_OKNO_MS = 5 * 60_000;
+    const SERIA_OKNO_MS = AUTO_LOGIN_SERIA_OKNO_MS;
     const BANER_ID = 'serum-ui-login-blokada';
 
     function zerujProby() {
