@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.186.0
+// @version      3.187.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, ponowne logowanie po błędzie 404 serwera przy logowaniu (odliczanie, najwyżej 3 próby), sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.186.0';
+  const SCRIPT_VERSION = '3.187.0';
 
   // =====================================================================
   // MODUŁ: „Sesja wygasła - rozpocznij od nowa” (/serum-web/no-session)
@@ -4384,6 +4384,37 @@
   // przenosiło tę uwagę pod albuminę i kreatyninę. Teraz liczymy sami (ACR < …).
   const UACR_RE_LAB_BRAK = /brak[ \t]+możliwości[ \t]+(?:wy|ob)liczeni|nie[ \t]+(?:można|da[ \t]+się)[ \t]+(?:wy|ob)liczyć|niemożliw\p{L}*[ \t]+(?:do[ \t]+)?(?:wy|ob)liczeni/iu;
   const uacrWierszLab = (wiersz) => UACR_RE_LAB_ACR.test(wiersz) && !UACR_RE_LAB_BRAK.test(wiersz);
+  // 3.187 (prośba użytkownika 15.12.2026): gdy sami wyliczamy ACR, uwaga
+  // laboratorium o braku wyliczenia z akapitu albuminy i kreatyniny znika.
+  // Tylko wiersz, który jest WYŁĄCZNIE tą uwagą: opcjonalne „Uwagi”, potem
+  // ACR/wskaźnik/albumina…, na końcu „brak możliwości wyliczenia” (lub
+  // „nie można wyliczyć”, „niemożliwe do wyliczenia”). Wiersz z czymś
+  // jeszcze po tej frazie zostaje (mógłby nieść inną uwagę laboratorium).
+  const UACR_RE_UWAGA_BRAK = /^[ \t]*(?:uwagi[ \t]*:?[ \t]*)?(?:u?acr|wskaźnik|albumin)[^\n]*?(?:brak[ \t]+możliwości[ \t]+(?:wy|ob)liczenia|nie[ \t]+(?:można|da[ \t]+się)[ \t]+(?:wy|ob)liczyć|niemożliw\p{L}*[ \t]+(?:do[ \t]+)?(?:wy|ob)liczenia)[ \t.!]*$/iu;
+
+  // Zakres [od, doK) wiersza-uwagi do usunięcia (z jednym znakiem nowego
+  // wiersza) w akapicie [startAk, koniecAk), tylko w świeżo wklejonym
+  // fragmentcie `nowe`; null, gdy takiego wiersza nie ma.
+  function uacrUwagaBrak(tekst, startAk, koniecAk, nowe) {
+    let p = startAk;
+    while (p < koniecAk) {
+      let e = tekst.indexOf('\n', p);
+      if (e < 0 || e > koniecAk) e = koniecAk;
+      const wiersz = tekst.slice(p, e);
+      if (p >= nowe.od && e <= nowe.doK && UACR_RE_LAB_ACR.test(wiersz) && UACR_RE_UWAGA_BRAK.test(wiersz)) {
+        return e < tekst.length ? { od: p, doK: e + 1, wiersz } : { od: Math.max(0, p - 1), doK: e, wiersz };
+      }
+      p = e + 1;
+    }
+    return null;
+  }
+
+  // Podmiana { od, doK, wstaw } zmieniająca `tekst` w `nowy` (wspólny
+  // początek i koniec obcięte) — jeden zakres, więc jeden krok Ctrl+Z.
+  function uacrRoznica(tekst, nowy) {
+    const z = uacrZakresNowego(tekst, nowy);
+    return { od: z.od, doK: z.doK, wstaw: nowy.slice(z.od, nowy.length - (tekst.length - z.doK)) };
+  }
 
   // Pierwsze dopasowanie ACR z laboratorium we fragmencie (wiersz po wierszu,
   // z pominięciem „brak możliwości wyliczenia”) albo null.
@@ -4511,19 +4542,39 @@
     const wartosc = (a[1] ? a[1] + ' ' : '') + uacr.toFixed(2).replace('.', ',');
     let wiersz = 'ACR ' + wartosc + '  mg/g  (< ' + UACR_NORMA + ' mg/g)';
     if (a[1] !== '<' && uacr >= UACR_NORMA) wiersz += UACR_ZNACZNIK;
+    // 3.187: uwaga laboratorium „ACR … brak możliwości wyliczenia” z akapitu
+    // albuminy i kreatyniny (nad nimi, między nimi albo pod) — usuwana; ACR
+    // wstawiamy już do tekstu bez niej.
+    let startAk = start;
+    while (startAk > 0) {
+      const pop = tekst.lastIndexOf('\n', startAk - 2) + 1;
+      if (!tekst.slice(pop, startAk - 1).trim()) break;
+      startAk = pop;
+    }
+    const uwaga = uacrUwagaBrak(tekst, startAk, koniec, przed ? uacrZakresNowego(tekst, przed) : { od: 0, doK: tekst.length });
+    let baza = tekst;
+    let kw = koniecWiersza;
+    if (uwaga) {
+      baza = tekst.slice(0, uwaga.od) + tekst.slice(uwaga.doK);
+      if (uwaga.od < kw) kw -= uwaga.doK - uwaga.od;
+    }
     // 3.166: tuż pod albuminą i kreatyniną (nie na końcu akapitu, gdzie
     // lądował za innymi wynikami), z jednym pustym wierszem nad i pod.
-    let pozycja = tekst.indexOf('\n', koniecWiersza);
-    if (pozycja < 0) pozycja = tekst.length;
-    const dalej = tekst.slice(pozycja + 1);
-    const potrzebaPustegoPod = pozycja < tekst.length && /^[ \t]*\S/.test(dalej);
-    return { od: pozycja, doK: pozycja, wstaw: '\n\n' + wiersz + (potrzebaPustegoPod ? '\n' : ''), uacr };
+    let pozycja = baza.indexOf('\n', kw);
+    if (pozycja < 0) pozycja = baza.length;
+    const dalej = baza.slice(pozycja + 1);
+    const potrzebaPustegoPod = pozycja < baza.length && /^[ \t]*\S/.test(dalej);
+    const wstaw = '\n\n' + wiersz + (potrzebaPustegoPod ? '\n' : '');
+    if (!uwaga) return { od: pozycja, doK: pozycja, wstaw, uacr };
+    const nowy = baza.slice(0, pozycja) + wstaw + baza.slice(pozycja);
+    return { ...uacrRoznica(tekst, nowy), uacr, wiersz, usunietaUwaga: uwaga.wiersz.trim() };
   }
 
   function uacrOpisZmiany(w) {
     return w.przeniesiono
       ? 'przeniesiono wiersz ACR z laboratorium („' + w.przeniesiono + '”) pod albuminę i kreatyninę'
-      : 'dopisano „' + w.wstaw.trim() + '” (' + w.uacr.toFixed(3) + ' mg/g)';
+      : 'dopisano „' + (w.wiersz || w.wstaw.trim()) + '” (' + w.uacr.toFixed(3) + ' mg/g)' +
+        (w.usunietaUwaga ? ', usunięto uwagę laboratorium „' + w.usunietaUwaga + '”' : '');
   }
 
   // Przycisk „Skopiuj ostatnie wyniki” (modLabKopiujWyniki) wstawia tekst
