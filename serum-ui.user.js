@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.185.0
+// @version      3.186.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, ponowne logowanie po błędzie 404 serwera przy logowaniu (odliczanie, najwyżej 3 próby), sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.185.0';
+  const SCRIPT_VERSION = '3.186.0';
 
   // =====================================================================
   // MODUŁ: „Sesja wygasła - rozpocznij od nowa” (/serum-web/no-session)
@@ -4377,6 +4377,23 @@
   // z nazw: „ACR”/„UACR” jako osobny wyraz, „albumina/kreatynina”,
   // „alb/krea”, „wskaźnik albumin…”. Wtedy nic nie liczymy ani nie dopisujemy.
   const UACR_RE_LAB_ACR = /(?<![\p{L}\d])u?acr(?![\p{L}\d])|albumin\p{L}*[ \t]*\/[ \t]*kreatynin|(?<![\p{L}])alb\.?[ \t]*\/[ \t]*krea|wskaźnik[ \t]+albumin/iu;
+  // 3.186: wiersz, w którym laboratorium pisze, że ACR NIE dało się wyliczyć,
+  // to nie wynik ACR. Wyniki z 11.12.2026 (albumina „<0.30 mg/dl”):
+  //   Uwagi  ACR wskaźnik albumina/kreatynina-brak możliwości wyliczenia
+  // 3.167–3.185 brały go za ACR z laboratorium — nic nie liczyły, a 3.168
+  // przenosiło tę uwagę pod albuminę i kreatyninę. Teraz liczymy sami (ACR < …).
+  const UACR_RE_LAB_BRAK = /brak[ \t]+możliwości[ \t]+(?:wy|ob)liczeni|nie[ \t]+(?:można|da[ \t]+się)[ \t]+(?:wy|ob)liczyć|niemożliw\p{L}*[ \t]+(?:do[ \t]+)?(?:wy|ob)liczeni/iu;
+  const uacrWierszLab = (wiersz) => UACR_RE_LAB_ACR.test(wiersz) && !UACR_RE_LAB_BRAK.test(wiersz);
+
+  // Pierwsze dopasowanie ACR z laboratorium we fragmencie (wiersz po wierszu,
+  // z pominięciem „brak możliwości wyliczenia”) albo null.
+  function uacrLabAcr(fragment) {
+    if (!UACR_RE_LAB_ACR.test(fragment)) return null;
+    for (const wiersz of fragment.split('\n')) {
+      if (uacrWierszLab(wiersz)) return UACR_RE_LAB_ACR.exec(wiersz);
+    }
+    return null;
+  }
   const UACR_NORMA = 30;
   const UACR_ZNACZNIK = ' <<-------'; // jak outOfRangeMarker w lab-to-serum
 
@@ -4422,7 +4439,7 @@
     const iK = nrWiersza(k.index);
     const iAcr = [];
     for (let i = 0; i < wiersze.length; i++) {
-      if (i !== iA && i !== iK && UACR_RE_LAB_ACR.test(wiersze[i])) iAcr.push(i);
+      if (i !== iA && i !== iK && uacrWierszLab(wiersze[i])) iAcr.push(i);
     }
     const juz = 'ACR już wyliczony w wynikach („' + lab + '”';
     if (iAcr.length !== 1) return { pomin: juz + (iAcr.length ? ', ' + iAcr.length + ' wiersze z ACR przy albuminie' : ', poza akapitem albuminy i kreatyniny') + ')' };
@@ -4458,7 +4475,7 @@
     // Laboratorium samo podało ACR we wklejonych wynikach — nie liczymy,
     // najwyżej przenosimy jego wiersz pod albuminę i kreatyninę (3.168).
     const nowe = przed ? uacrZakresNowego(tekst, przed) : { od: 0, doK: tekst.length };
-    const lab = UACR_RE_LAB_ACR.exec(tekst.slice(nowe.od, nowe.doK));
+    const lab = uacrLabAcr(tekst.slice(nowe.od, nowe.doK));
     if (lab) {
       if (rozneAkapity) return { pomin: 'ACR już wyliczony w wynikach („' + lab[0] + '”)' };
       return przeniesAcrLab(tekst, a, k, nowe, lab[0]);
@@ -4477,7 +4494,9 @@
     // UACR/ACR już jest w akapicie albo zaraz za nim — nie dublujemy.
     const poAkapicie = tekst.slice(koniec).replace(/^\s+/, '');
     const pierwszyPo = poAkapicie.split('\n', 1)[0];
-    if (UACR_RE_WIERSZ_ACR.test(tekst.slice(start, koniec)) || UACR_RE_WIERSZ_ACR.test(pierwszyPo)) {
+    // 3.186: wiersz „ACR … brak możliwości wyliczenia” nie jest wynikiem.
+    const wierszAcr = (w) => UACR_RE_WIERSZ_ACR.test(w) && !UACR_RE_LAB_BRAK.test(w);
+    if (tekst.slice(start, koniec).split('\n').some(wierszAcr) || wierszAcr(pierwszyPo)) {
       return { pomin: 'UACR/ACR już jest przy wynikach' };
     }
 
