@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.187.0
+// @version      3.188.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, ponowne logowanie po błędzie 404 serwera przy logowaniu (odliczanie, najwyżej 3 próby), sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -1475,7 +1475,8 @@
     }
     if (kol < 0) return 'brak kolumny „Data utworzenia”';
     // „Tworzący” (autor) i „Personel” — dla porady kompleksowej (modIpomPorada).
-    // „Data modyfikacji” — 10 mies. liczone też od niej (prośba 16.11).
+    // „Data modyfikacji” — tylko do dymku; od 3.188 10 mies. liczone od
+    // wystawienia („Data utworzenia”), nie od modyfikacji (prośba 16.12).
     let kolT = -1, kolP = -1, kolM = -1;
     for (let i = 0; i < naglowek.cells.length; i++) {
       const t = normLabel(naglowek.cells[i].textContent);
@@ -1519,25 +1520,25 @@
       }
     }
     // Zielona (czas na nowy IPOM): nowy rok kalendarzowy względem ostatniego
-    // utworzenia IPOM-u ORAZ upłynęło co najmniej 10 miesięcy od ostatniej
-    // zmiany (utworzenia lub modyfikacji, od 3.148).
+    // wystawienia IPOM-u ORAZ upłynęło co najmniej 10 miesięcy od tego
+    // wystawienia („Data utworzenia”; 3.148–3.187 liczyło też modyfikację).
     if (wynik.ile) {
       const dz = new Date();
-      const mies = (dz.getFullYear() - wynik.zmRok) * 12 + (dz.getMonth() + 1 - wynik.zmMies) -
-        (dz.getDate() < wynik.zmDzien ? 1 : 0);
+      const mies = (dz.getFullYear() - wynik.ostRok) * 12 + (dz.getMonth() + 1 - wynik.ostMies) -
+        (dz.getDate() < wynik.ostDzien ? 1 : 0);
       wynik.zielona = wynik.ostRok < dz.getFullYear() && mies >= 10;
       // Najwcześniejsza data kolejnego IPOM-u (do dymku czerwonej, prośba
       // 04.12): później z 1 stycznia roku po ostatnim utworzeniu i dnia,
-      // w którym mija 10 mies. od ostatniej zmiany — tą samą miarą co wyżej
+      // w którym mija 10 mies. od ostatniego wystawienia — tą samą miarą co wyżej
       // (gdy takiego dnia w miesiącu nie ma, np. 30.04 + 10 mies. → 1.03).
-      let r10 = wynik.zmRok, m10 = wynik.zmMies + 10;
+      let r10 = wynik.ostRok, m10 = wynik.ostMies + 10;
       if (m10 > 12) { m10 -= 12; r10++; }
-      let n = new Date(r10, m10 - 1, wynik.zmDzien);
+      let n = new Date(r10, m10 - 1, wynik.ostDzien);
       if (n.getMonth() !== m10 - 1) n = new Date(r10, m10, 1); // brak takiego dnia
       const st = new Date(wynik.ostRok + 1, 0, 1);
       if (st > n) n = st;
       wynik.nastepny = String(n.getDate()).padStart(2, '0') + '-' + String(n.getMonth() + 1).padStart(2, '0') + '-' + n.getFullYear();
-      wynik.nastepnyPowod = st >= n ? 'nowy rok' : '10 mies. od ' + wynik.zmiana;
+      wynik.nastepnyPowod = st >= n ? 'nowy rok' : '10 mies. od ' + wynik.ostatni;
     }
     return wynik;
   }
@@ -1746,7 +1747,7 @@
   function ipomUstaw(w, skad) {
     ipomWynik = w;
     dbg('modIpomEtykieta: ' + skad + ' — IPOM: ' + w.ile + ', z ' + w.rok + ': ' + w.wRoku +
-      (w.ile ? ', ostatnia zmiana ' + w.zmiana + (w.bezModyfikacji ? ' (BRAK kolumny „Data modyfikacji”)' : '') +
+      (w.ile ? ', ostatnio wystawiony ' + w.ostatni + ', zmiana ' + w.zmiana + (w.bezModyfikacji ? ' (BRAK kolumny „Data modyfikacji”)' : '') +
         ' → etykieta ' + (w.zielona ? 'zielona' : 'czerwona') : ' → biała tylko przy kodach ICD (rozpoznania wizyty i historii)') +
       (w.dzis.length ? '; z dziś: ' + w.dzis.length : ''));
     rysujEtykieteIpom();
@@ -1815,7 +1816,7 @@
           : '\nW rozpoznaniach (wizyta i historia) brak kodów z listy IPOM')
       : (w.wRoku
         ? 'IPOM w ' + w.rok + ' już był (ostatni utworzony ' + w.ostatni + ipomZmianaOpis(w) + ')'
-        : 'Jeszcze nie minęło 10 mies. od ostatniego utworzenia lub modyfikacji IPOM (utworzony ' + w.ostatni + ipomZmianaOpis(w) + ')') +
+        : 'Jeszcze nie minęło 10 mies. od wystawienia ostatniego IPOM (utworzony ' + w.ostatni + ipomZmianaOpis(w) + ')') +
         // Nawiasy: druga linia dla OBU wariantów czerwonej (3.178 — wcześniej tylko „nie minęło”).
         '\nNastępny IPOM możliwy od ' + w.nastepny + ' (' + w.nastepnyPowod + ')';
     // Porównanie z własną kopią, nie z el.title: dymek jQuery UI Serum na czas
