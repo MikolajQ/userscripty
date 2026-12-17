@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.188.0
+// @version      3.189.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, ponowne logowanie po błędzie 404 serwera przy logowaniu (odliczanie, najwyżej 3 próby), sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -4783,6 +4783,20 @@
     // powodu odpytywać localStorage w pętli poll co 300ms.
     let probySerii = wczytajProby();
 
+    // Serum odsyła po złych danych na /index.html?blad=… (1 błędne dane,
+    // 2.N próba N z 3, 3 konto zablokowane — serum-struktura
+    // struktura/logowanie.md). To pewny znak złego hasła, więc blokujemy już
+    // po PIERWSZEJ takiej odpowiedzi: każde kolejne auto-wysłanie starego hasła
+    // przybliża blokadę konta. Licznik serii (MAX_PROB) zostaje jako bezpiecznik
+    // dla pętli bez kodu błędu (np. 404 po stronie serwera).
+    const bladKod = new URLSearchParams(location.search).get('blad') || '';
+    const bladDanych = /^[123](\.|$)/.test(bladKod);
+    if (bladDanych && probySerii < MAX_PROB) {
+      probySerii = MAX_PROB;
+      zapiszProby(probySerii);
+      dbg('bootLogin: Serum zwróciło błąd danych logowania (blad=' + bladKod + ') — auto-logowanie wstrzymane');
+    }
+
     function autoLogowanieZablokowane() { return probySerii >= MAX_PROB; }
 
     function odblokujAutoLogowanie(zrodlo) {
@@ -4803,10 +4817,11 @@
         left: '0',
         right: '0',
         top: '0',
-        padding: '10px 16px',
+        // Niski (~30 px), żeby nie zasłaniał pól logowania w nagłówku Serum.
+        padding: '4px 12px',
         background: '#c62828',
         color: '#fff',
-        font: '600 13px/1.45 system-ui, -apple-system, sans-serif',
+        font: '600 12px/1.3 system-ui, -apple-system, sans-serif',
         boxShadow: '0 2px 10px rgba(0,0,0,.35)',
         display: 'flex',
         alignItems: 'center',
@@ -4816,16 +4831,17 @@
       const tresc = document.createElement('span');
       tresc.style.flex = '1';
       tresc.textContent =
-        'Auto-logowanie zatrzymane po ' + MAX_PROB + ' nieudanych próbach z rzędu. ' +
-        'Najczęstsza przyczyna: Serum wymusiło comiesięczną zmianę hasła, a menedżer podstawia stare. ' +
-        'Wyczyść pole hasła, wpisz nowe ręcznie i zaloguj się — licznik wyzeruje się sam.';
+        (bladDanych
+          ? 'Auto-logowanie zatrzymane: Serum odrzuciło hasło. '
+          : 'Auto-logowanie zatrzymane po ' + MAX_PROB + ' nieudanych próbach z rzędu. ') +
+        'Pewnie wymuszona zmiana hasła, a menedżer podstawia stare — wpisz nowe ręcznie i zaloguj się.';
 
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.textContent = 'Wznów auto-logowanie';
       Object.assign(btn.style, {
         flex: '0 0 auto',
-        padding: '5px 12px',
+        padding: '2px 10px',
         border: '1px solid rgba(255,255,255,.6)',
         borderRadius: '5px',
         background: 'transparent',
