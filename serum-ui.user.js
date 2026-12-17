@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.190.0
+// @version      3.190.1
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, ponowne logowanie po błędzie 404 serwera przy logowaniu (odliczanie, najwyżej 3 próby), sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.190.0';
+  const SCRIPT_VERSION = '3.190.1';
 
   // =====================================================================
   // MODUŁ: „Sesja wygasła - rozpocznij od nowa” (/serum-web/no-session)
@@ -7155,15 +7155,25 @@
   }
 
   // Czy punkt na ekranie jest zasłonięty przez coś spoza okna wizyty
-  // (okno Serum na wierzchu: podgląd wyników, recepty, wydruk). Własny
-  // przycisk pomijamy — leży dokładnie w sprawdzanym miejscu.
-  function punktWOknieWizyty(x, y, okno) {
+  // (okno Serum na wierzchu: podgląd wyników, recepty, wydruk). Zwraca null
+  // (odsłonięty) albo zasłaniający element. Pomijamy własne elementy (przycisk
+  // leży dokładnie w sprawdzanym miejscu) i dymki: globalny tooltip jQuery UI
+  // Serum (struktura/srodowisko.md) dokłada div.ui-tooltip[role=tooltip] pod
+  // elementem z title — 3.190 chowało przycisk, gdy dymek przykrył zakładkę.
+  function zaslonaPunktu(x, y, okno) {
     for (const el of document.elementsFromPoint(x, y)) {
-      if (el === labWklejBtnEl || el === labCopyBtnEl) continue;
-      return okno.contains(el) && !el.closest('.popup-window');
+      if (isOwnUiNode(el) || el.closest('.ui-tooltip, [role="tooltip"]')) continue;
+      return okno.contains(el) && !el.closest('.popup-window') ? null : el;
     }
-    return false;
+    return null;
   }
+
+  function opisElementu(el) {
+    return el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') +
+      (typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\s+/).join('.') : '');
+  }
+
+  let labWklejZaslonaLog = '';
 
   function modLabWklejWyniki() {
     const zakladka = document.getElementById('wize_zakladka_laboratorium');
@@ -7171,10 +7181,18 @@
       isOverlayElementVisible(zakladka);
     const rect = widoczna ? zakladka.getBoundingClientRect() : null;
     const okno = zakladka?.closest('.przegladarka') || document.body;
-    const odslonieta = rect && mierz('lab:wklejZaslona', () =>
-      punktWOknieWizyty(rect.left + rect.width / 2, rect.top + rect.height / 2, okno) &&
-      punktWOknieWizyty(rect.left + rect.width / 2, Math.max(0, rect.top - 12), okno));
-    if (!odslonieta) {
+    // Kursor na przycisku = nic go nie zasłania (zasłonięty nie dostałby :hover).
+    const zaslona = rect && !labWklejBtnEl?.matches(':hover') ? mierz('lab:wklejZaslona', () =>
+      zaslonaPunktu(rect.left + rect.width / 2, rect.top + rect.height / 2, okno) ||
+      zaslonaPunktu(rect.left + rect.width / 2, Math.max(0, rect.top - 12), okno)) : null;
+    // Log tylko przy zmianie przyczyny — gdyby przycisk znikał bez powodu,
+    // od razu widać, CO uznaliśmy za okno na wierzchu.
+    const opisZaslony = zaslona ? opisElementu(zaslona) : '';
+    if (opisZaslony !== labWklejZaslonaLog) {
+      labWklejZaslonaLog = opisZaslony;
+      if (opisZaslony) dbg('modLabWklejWyniki: zakładka zasłonięta przez ' + opisZaslony + ' — chowam przycisk');
+    }
+    if (!rect || zaslona) {
       labWklejBtnEl?.remove();
       labWklejBtnEl = null;
       return;
@@ -7185,7 +7203,7 @@
       labWklejBtnEl.id = 'serum-ui-lab-wklej-btn';
       labWklejBtnEl.type = 'button';
       labWklejBtnEl.textContent = 'Wklej ostatnie wyniki';
-      labWklejBtnEl.title = 'Otwiera LABORATORIUM, kopiuje wyniki z ostatniego dnia i wkleja je do BADANIA PRZEDMIOTOWEGO';
+      // Bez title: tooltip jQuery UI Serum dokładałby dymek pod przyciskiem.
       labWklejBtnEl.style.cssText = [
         'position:absolute', 'z-index:2147483000', 'padding:2px 8px',
         'background:#e07b00', 'color:#fff', 'border:none', 'border-radius:4px',
