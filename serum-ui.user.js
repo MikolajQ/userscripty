@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.189.0
+// @version      3.190.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Skopiuj ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, ponowne logowanie po błędzie 404 serwera przy logowaniu (odliczanie, najwyżej 3 próby), sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.187.0';
+  const SCRIPT_VERSION = '3.190.0';
 
   // =====================================================================
   // MODUŁ: „Sesja wygasła - rozpocznij od nowa” (/serum-web/no-session)
@@ -506,6 +506,7 @@
     'serum-ui-toast',
     'serum-ui-top-pager',
     'serum-ui-lab-copy-btn',
+    'serum-ui-lab-wklej-btn',
     'serum-ui-clipboard-helper',
     'serum-ui-login-blokada',
     'serum-ui-login-404',
@@ -6929,14 +6930,16 @@
     return 'wklejono';
   }
 
-  async function runKopiujOstatnieWyniki() {
+  // opcje (3.190, przycisk „Wklej ostatnie wyniki”): table — tabela zleceń
+  // już znaleziona w sekcji LABORATORIUM wizyty, anchorRect — skąd dymki.
+  async function runKopiujOstatnieWyniki(opcje) {
     if (labCopyRunning) return;
     labCopyRunning = true;
     const tStart = Date.now();
-    const anchorRect = labCopyBtnEl?.getBoundingClientRect();
+    const anchorRect = opcje?.anchorRect || labCopyBtnEl?.getBoundingClientRect();
 
     try {
-      const table = findLabOrdersTable();
+      const table = opcje?.table || findLabOrdersTable();
       if (!table) {
         showToast('Nie znaleziono listy zleceń laboratoryjnych', { anchorRect });
         return;
@@ -7089,6 +7092,114 @@
     }
 
     mierz('lab:pozycjonowanie', () => positionLabCopyBtn(labCopyBtnEl));
+  }
+
+  // --- „Wklej ostatnie wyniki” nad zakładką LABORATORIUM (3.190) ---
+  // Prośba użytkownika 17.12: zamiast LABORATORIUM → „Skopiuj ostatnie
+  // wyniki” jeden klik z każdej zakładki wizyty. Przycisk otwiera zakładkę
+  // LABORATORIUM (klik w a#wize_zakladka_laboratorium — Serum przy pierwszym
+  // wejściu ładuje sekcję: wize_f_zmien_typ_wizyty → wiz_f_sekcja_laboratorium,
+  // gdy #wize_sekcja_laboratorium jest pusta), czeka na tabelę zleceń i
+  // przekazuje ją do runKopiujOstatnieWyniki, który jak dotąd wraca na
+  // DANE WIZYTY i wkleja wyniki do BADANIA PRZEDMIOTOWEGO.
+  let labWklejBtnEl = null;
+  const LAB_WKLEJ_LIMIT_MS = 10000;
+
+  // Tylko tabela z sekcji wizyty — #tab_zlecenia_lab bywa też w podsumowaniu
+  // pacjenta (struktura/laboratorium.md), a getElementById dałby pierwszą.
+  function tabelaZlecenWizyty() {
+    const t = document.getElementById('wize_sekcja_laboratorium')?.querySelector('table[id="tab_zlecenia_lab"]');
+    return t && isLabOrdersTable(t) ? t : null;
+  }
+
+  async function otworzZakladkeLaboratorium(timeoutMs) {
+    const zakladka = document.getElementById('wize_zakladka_laboratorium');
+    if (!zakladka) return null;
+    const bylaWczytana = !!tabelaZlecenWizyty();
+    // Klik tylko w nieaktywną zakładkę — jak przy DANE WIZYTY.
+    if (!/topTabsActive/.test(zakladka.className || '')) zakladka.click();
+    const start = Date.now();
+    for (;;) {
+      const t = tabelaZlecenWizyty();
+      if (t && isOverlayElementVisible(t)) {
+        if (bylaWczytana) return t;
+        // Świeżo wczytaną tabelę Serum potrafi zaraz podmienić (przyklejony
+        // nagłówek, lab-diag 17.11: dodana i usunięta w tej samej chwili) —
+        // bierzemy ją dopiero, gdy chwilę przetrwa.
+        await sleepMs(300);
+        if (tabelaZlecenWizyty() === t && t.isConnected) return t;
+      }
+      if (Date.now() - start > timeoutMs) return null;
+      await sleepMs(LAB_POLL_MS);
+    }
+  }
+
+  async function runWklejOstatnieWyniki() {
+    if (labCopyRunning) return;
+    const anchorRect = labWklejBtnEl?.getBoundingClientRect();
+    const tStart = Date.now();
+    labCopyRunning = true;
+    let table = null;
+    try {
+      table = await otworzZakladkeLaboratorium(LAB_WKLEJ_LIMIT_MS);
+    } finally {
+      labCopyRunning = false;
+    }
+    if (!table) {
+      dbg('modLabWklejWyniki: brak tabeli zleceń w LABORATORIUM po ' + (Date.now() - tStart) + 'ms');
+      showToast('Nie udało się otworzyć listy zleceń LABORATORIUM', { anchorRect });
+      return;
+    }
+    dbg('modLabWklejWyniki: LABORATORIUM gotowe w ' + (Date.now() - tStart) + 'ms');
+    await runKopiujOstatnieWyniki({ table, anchorRect });
+  }
+
+  // Czy punkt na ekranie jest zasłonięty przez coś spoza okna wizyty
+  // (okno Serum na wierzchu: podgląd wyników, recepty, wydruk). Własny
+  // przycisk pomijamy — leży dokładnie w sprawdzanym miejscu.
+  function punktWOknieWizyty(x, y, okno) {
+    for (const el of document.elementsFromPoint(x, y)) {
+      if (el === labWklejBtnEl || el === labCopyBtnEl) continue;
+      return okno.contains(el) && !el.closest('.popup-window');
+    }
+    return false;
+  }
+
+  function modLabWklejWyniki() {
+    const zakladka = document.getElementById('wize_zakladka_laboratorium');
+    const widoczna = zakladka && !mierz('lab:oknoRecept', oknoReceptOtwarte) &&
+      isOverlayElementVisible(zakladka);
+    const rect = widoczna ? zakladka.getBoundingClientRect() : null;
+    const okno = zakladka?.closest('.przegladarka') || document.body;
+    const odslonieta = rect && mierz('lab:wklejZaslona', () =>
+      punktWOknieWizyty(rect.left + rect.width / 2, rect.top + rect.height / 2, okno) &&
+      punktWOknieWizyty(rect.left + rect.width / 2, Math.max(0, rect.top - 12), okno));
+    if (!odslonieta) {
+      labWklejBtnEl?.remove();
+      labWklejBtnEl = null;
+      return;
+    }
+
+    if (!labWklejBtnEl?.isConnected) {
+      labWklejBtnEl = document.createElement('button');
+      labWklejBtnEl.id = 'serum-ui-lab-wklej-btn';
+      labWklejBtnEl.type = 'button';
+      labWklejBtnEl.textContent = 'Wklej ostatnie wyniki';
+      labWklejBtnEl.title = 'Otwiera LABORATORIUM, kopiuje wyniki z ostatniego dnia i wkleja je do BADANIA PRZEDMIOTOWEGO';
+      labWklejBtnEl.style.cssText = [
+        'position:absolute', 'z-index:2147483000', 'padding:2px 8px',
+        'background:#e07b00', 'color:#fff', 'border:none', 'border-radius:4px',
+        'font:600 11px/1.3 system-ui, sans-serif', 'cursor:pointer', 'white-space:nowrap',
+        'box-shadow:0 1px 4px rgba(0,0,0,.35)',
+      ].join(';');
+      labWklejBtnEl.addEventListener('click', () => runWklejOstatnieWyniki());
+      document.body.appendChild(labWklejBtnEl);
+    }
+
+    // Nad zakładką, wyśrodkowany względem niej, 4 px odstępu.
+    const btn = labWklejBtnEl;
+    setStyleIfChanged(btn, 'top', Math.round(rect.top + window.scrollY - btn.offsetHeight - 4) + 'px');
+    setStyleIfChanged(btn, 'left', Math.round(rect.left + window.scrollX + (rect.width - btn.offsetWidth) / 2) + 'px');
   }
 
   // --- ZLECENIE (laboratorium): „Zapisz i drukuj” (3.137) ---
@@ -7435,6 +7546,7 @@
     ['modDashboardNav', modDashboardNav],
     ['modHistoriaWizytFiltr', modHistoriaWizytFiltr],
     ['modLabKopiujWyniki', modLabKopiujWyniki],
+    ['modLabWklejWyniki', modLabWklejWyniki],
     ['modLabWierszEdytuj', modLabWierszEdytuj],
     ['modIpomWierszEdytuj', modIpomWierszEdytuj],
     ['modLekiPrzepisaneSwieze', modLekiPrzepisaneSwieze],
@@ -7568,7 +7680,7 @@
     'modIpomPorada',
     'modSmsKody',
   ]);
-  // modLabKopiujWyniki i syncTopPager NIE są tu wymienione celowo: wstrzykują
+  // modLabKopiujWyniki, modLabWklejWyniki i syncTopPager NIE są tu wymienione celowo: wstrzykują
   // własne elementy do strony, więc muszą się wykonać, żeby je SCHOWAĆ —
   // pominięcie zostawiłoby je wiszące nad oknem recept.
 
@@ -8330,7 +8442,7 @@
     // względem elementów strony — przewinięcie kontenera przesuwa je bez
     // żadnej mutacji. Tylko gdy któryś z nich jest na stronie.
     document.addEventListener('scroll', () => {
-      if (topPagerEl || labCopyBtnEl) scheduleUi();
+      if (topPagerEl || labCopyBtnEl || labWklejBtnEl) scheduleUi();
     }, { capture: true, passive: true });
     // Po zamknięciu systemowego okna drukowania strona odzyskuje fokus,
     // a w DOM nic się nie zmienia — bez tego ticka modPodgladWydrukuFokus nie
