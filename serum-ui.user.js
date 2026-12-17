@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.192.0
+// @version      3.193.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Wklej ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, ponowne logowanie po błędzie 404 serwera przy logowaniu (odliczanie, najwyżej 3 próby), sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.192.0';
+  const SCRIPT_VERSION = '3.193.0';
 
   // =====================================================================
   // MODUŁ: „Sesja wygasła - rozpocznij od nowa” (/serum-web/no-session)
@@ -5916,6 +5916,78 @@
     edytuj.click();
   }, true);
 
+  // --- POMIARY (antropometria): „Skopiuj ostatnie” obok „Zwiń wszystkie” ---
+  //
+  // Zrzut 17.12.2026 (~/serum-audyt/pomiary-zrzut.js, struktura/pomiary.md): sekcja
+  // div#div_ant_sekcja_pomiary w oknie _uf_przegladarkaN; pasek to wiersz tabeli
+  // (td „Pomiary” | td Historia zmian | td „Wstaw do wizyty” | td a#a_ant_rozwin_zwin_pomiary).
+  // Pod nim table#tabela_<pomiar>.wiersz_niski (wzrost, masa_ciala, obwod_pasa, cisnienie,
+  // tetno, rytm_serca, palacy, bmi, obwod_*…, whr): wiersz 0 = nagłówek z „Data badania”,
+  // dalej pomiary od najnowszego; „Wstaw” = a[onclick="javascript:f_przenies_wartoscz_historii(
+  // 'ogolne_<pomiar>','<wartość>');"] — wpisuje wartość w pola nad listą (ciśnienie dzieli na
+  // skurczowe/rozkurczowe, wzrost/masa liczą BMI). BMI nie ma „Wstaw” (liczy się samo).
+  // Serumowe „Wstaw do wizyty” robi co innego: dopisuje tekst „Antropometria…” do badania.
+  // Klik = kliknięcie „Wstaw” w najnowszym wierszu każdej tabeli, po kolei (jak ręcznie).
+  const POMIARY_BTN_ID = 'serum-ui-pomiary-kopiuj';
+
+  function modPomiaryKopiuj() {
+    const zwin = document.getElementById('a_ant_rozwin_zwin_pomiary');
+    const td = zwin && zwin.parentElement;
+    if (!td || td.tagName !== 'TD') return;
+    const nast = td.nextElementSibling;
+    if (nast && nast.id === POMIARY_BTN_ID + '-td') return;
+    const nowyTd = document.createElement('td');
+    nowyTd.id = POMIARY_BTN_ID + '-td';
+    nowyTd.style.paddingLeft = '3px';
+    const a = document.createElement('a');
+    a.id = POMIARY_BTN_ID;
+    a.className = zwin.className; // a_akc a_akc_wiecej — wygląd jak sąsiednie przyciski
+    a.style.cursor = 'pointer';
+    a.textContent = 'Skopiuj ostatnie';
+    a.addEventListener('click', (e) => {
+      e.preventDefault();
+      wstawOstatniePomiary(a);
+    });
+    nowyTd.appendChild(a);
+    td.after(nowyTd);
+  }
+
+  // „dd-mm-rrrr gg:mm” → liczba do porównania (najnowszy = największa); -1 gdy nie data.
+  function dataPomiaru(t) {
+    const m = /^(\d{2})-(\d{2})-(\d{4}) (\d{2}):(\d{2})$/.exec((t || '').trim());
+    return m ? +(m[3] + m[2] + m[1] + m[4] + m[5]) : -1;
+  }
+
+  function wstawOstatniePomiary(przycisk) {
+    const zwin = document.getElementById('a_ant_rozwin_zwin_pomiary');
+    const sekcja = zwin && zwin.closest('#div_ant_sekcja_pomiary');
+    if (!sekcja) { dbg('modPomiaryKopiuj: brak #div_ant_sekcja_pomiary'); return; }
+    const wstawione = [];
+    for (const tab of sekcja.getElementsByTagName('table')) {
+      if (!tab.id.startsWith('tabela_') || tab.rows.length < 2) continue;
+      let kolData = -1;
+      const nag = tab.rows[0].cells;
+      for (let i = 0; i < nag.length; i++) if (nag[i].textContent.trim() === 'Data badania') kolData = i;
+      let najlepszy = null, najData = -2;
+      for (let r = 1; r < tab.rows.length; r++) {
+        const row = tab.rows[r];
+        let wstaw = null;
+        for (const x of row.getElementsByTagName('a')) {
+          if (x.textContent.trim() === 'Wstaw' && /f_przenies_wartoscz_historii\(/.test(x.getAttribute('onclick') || '')) { wstaw = x; break; }
+        }
+        if (!wstaw) continue;
+        const d = kolData >= 0 && row.cells[kolData] ? dataPomiaru(row.cells[kolData].textContent) : -1;
+        if (d > najData) { najData = d; najlepszy = wstaw; } // przy równych dniach zostaje pierwszy (Serum: najnowszy na górze)
+      }
+      if (!najlepszy) continue;
+      najlepszy.click();
+      wstawione.push(tab.id.slice(7));
+    }
+    const tekst = wstawione.length ? 'Wstawiono ostatnie pomiary: ' + wstawione.length : 'Brak pomiarów do wstawienia';
+    dbg('modPomiaryKopiuj: ' + tekst + (wstawione.length ? ' (' + wstawione.join(', ') + ')' : ''));
+    showToast(tekst, { anchorRect: przycisk.getBoundingClientRect(), durationMs: 2500, tlo: wstawione.length ? undefined : '#b26a00' });
+  }
+
   // --- LEKI PRZEPISANE (karta IPOM): „Wybierz” na zielono, gdy lek był ---
   // --- przepisany w ciągu ostatnich 12 miesięcy                          ---
   //
@@ -7515,6 +7587,7 @@
     ['modLabWierszEdytuj', modLabWierszEdytuj],
     ['modIpomWierszEdytuj', modIpomWierszEdytuj],
     ['modLekiPrzepisaneSwieze', modLekiPrzepisaneSwieze],
+    ['modPomiaryKopiuj', modPomiaryKopiuj],
     ['modZapiszDrukuj', modZapiszDrukuj],
     ['modPodgladWydrukuFokus', modPodgladWydrukuFokus],
     ['markPatientCells', markPatientCells],
