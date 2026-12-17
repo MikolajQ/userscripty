@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kopiowanie wyników badań → Serum (BADANIE PRZEDMIOTOWE)
 // @namespace    local.lab-to-serum
-// @version      0.7.0
+// @version      0.7.1
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/lab-to-serum.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/lab-to-serum.user.js
 // @description  Automatycznie kopiuje wyniki badań z Multilabu do schowka — pod dowolnym adresem (Multilab rozpoznawany po stronie, nie po domenie)
@@ -185,6 +185,10 @@
         { names: ['OB', 'O.B.', 'odczyn biernackiego'], above: 15 },
         { names: ['Insulina po 120 min'], above: 29, exclusive: true },
         { names: ['Insulina na czczo', 'Insulina'], aboveOrEqual: 9 },
+        // HOMA-IR: insulinooporność od 2,0 włącznie (decyzja użytkownika
+        // 17.12.2026, ten sam próg co wyliczany HOMA-IR w serum-ui). Nazwa nie
+        // koliduje z regułą insuliny — "Wskaźnik HOMA-IR" nie zawiera "insulina".
+        { names: ['HOMA-IR', 'HOMA IR'], aboveOrEqual: 2.0 },
       ],
     },
   };
