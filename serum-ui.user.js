@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.194.0
+// @version      3.195.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Wklej ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, ponowne logowanie po błędzie 404 serwera przy logowaniu (odliczanie, najwyżej 3 próby), sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.194.0';
+  const SCRIPT_VERSION = '3.195.0';
 
   // =====================================================================
   // MODUŁ: „Sesja wygasła - rozpocznij od nowa” (/serum-web/no-session)
@@ -54,10 +54,11 @@
   // TM i w Firefoksie, i w Chromium/Brave i tak wpuszcza skrypt na stronę
   // (tryb „raw”), ale gdyby kiedyś przełączył na piaskownicę, kod strony
   // dalej działałby tak samo. Na document-start kod strony jeszcze nie ruszył.
-  function wstrzyknijDoStrony(fn) {
+  // arg (opcjonalny) trafia do fn jako JSON — kod strony nie widzi zmiennych userscriptu.
+  function wstrzyknijDoStrony(fn, arg) {
     function inject() {
       const el = document.createElement('script');
-      el.textContent = '(' + fn + ')();';
+      el.textContent = '(' + fn + ')(' + (arg === undefined ? '' : JSON.stringify(arg)) + ');';
       (document.documentElement || document.head || document).appendChild(el);
       el.remove();
     }
@@ -2013,8 +2014,15 @@
   // pominięciem kodów już obecnych (np. dodanych ręcznie w trakcie). Owinięte pole instancji
   // templateDiagnosisIPOM: kody z wywiadu, które przed szablonem/kopią były na karcie (nie
   // usunięte ręcznie), a po nim ich nie ma, wracają na koniec listy.
-  function ipomWywiadStronie() {
+  // 3.195: tylko kody ze ścieżek IPOM (IPOM_ICD, to samo dopasowanie co ipomKodWskazany);
+  // pozostałe odrzucane — nie trafiają na kartę ani do przywracania po szablonie.
+  function ipomWywiadStronie(kodyIpom) {
     if (window.__serumUiIpomWywiad) return;
+    var sciezki = {};
+    for (var j = 0; j < kodyIpom.length; j++) sciezki[kodyIpom[j]] = 1;
+    var wSciezce = function (kod) {
+      return sciezki[kod] === 1 || sciezki[kod.split('.')[0]] === 1 || sciezki[kod.slice(0, 5)] === 1;
+    };
     var zglos = function (tekst) {
       try { document.dispatchEvent(new CustomEvent('serum-ipom-wywiad', { detail: tekst })); } catch (e) {}
     };
@@ -2092,9 +2100,11 @@
         var bezKodu = 0;
         var bezAlertu = { isAlertDuplicated: true };
         var l = [];
+        var poza = [];
         for (var i = 0; i < pozycje.length; i++) {
           var kod = (pozycje[i].getAttribute('data-code') || '').trim();
           if (!kod) { bezKodu++; continue; }
+          if (!wSciezce(kod.toUpperCase())) { poza.push(kod); continue; }
           var opis = pozycje[i].getAttribute('data-description') || '';
           l.push({ kod: kod, opis: opis });
           ip.createNewRowIcd10WithAlertValidation(kod, opis, bezAlertu);
@@ -2102,9 +2112,13 @@
         lista = l;
         var dodane = wiersze.length - przed;
         var juz = l.length - dodane;
-        zglos((dodane ? 'O|' : 'I|') + (dodane
+        var pominiete = poza.length ? ', pominięto ' + poza.length + ' spoza ścieżek IPOM (' + poza.join(', ') + ')' : '';
+        zglos((dodane || poza.length ? 'O|' : 'I|') + (dodane
           ? 'wstawiono ' + dodane + ' z wywiadu ogólnego' + (juz ? ', ' + juz + ' już na karcie' : '')
-          : 'wszystkie ' + l.length + ' z wywiadu ogólnego są już na karcie') +
+          : l.length
+            ? 'wszystkie ' + l.length + ' ze ścieżek IPOM z wywiadu ogólnego są już na karcie'
+            : 'z wywiadu ogólnego nic do wstawienia') +
+          pominiete +
           (bezKodu ? ', ' + bezKodu + ' bez kodu' : '') +
           ms + ', wstawianie ' + Math.round(performance.now() - t1) + ' ms)');
       });
@@ -2115,7 +2129,7 @@
     };
   }
 
-  wstrzyknijDoStrony(ipomWywiadStronie);
+  wstrzyknijDoStrony(ipomWywiadStronie, [...IPOM_ICD]); // nie Array.from — Prototype.js Serum go psuje
 
   // Zgłoszenia z kodu strony: „O|…” wstawiono, „I|…” nic do zrobienia (tylko log), „B|…” błąd.
   document.addEventListener('serum-ipom-wywiad', (e) => {
