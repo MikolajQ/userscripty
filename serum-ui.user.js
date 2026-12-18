@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.198.0
+// @version      3.199.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Wklej ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, ponowne logowanie po błędzie 404 serwera przy logowaniu (odliczanie, najwyżej 3 próby), sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.198.0';
+  const SCRIPT_VERSION = '3.199.0';
 
   // =====================================================================
   // MODUŁ: „Sesja wygasła - rozpocznij od nowa” (/serum-web/no-session)
@@ -4101,6 +4101,60 @@
     return false;
   }
 
+  // --- Słownik NIEWIDOCZNY na czas automatu (3.199) ---
+  // Użytkownik 18.12: po „Wklej ostatnie wyniki” dalej „mignęło”. Log 13:01
+  // (serum-log-20261218-130125): wyniki pobrane w tle (234 ms), zakładek nikt
+  // nie przełączał — migało już tylko TO okno: automat otwiera słownik
+  // (uf_pokaz_div, pełnoekranowe #_uf_przegladarka2 z listą badań FERRYTYNA,
+  // ANTYTG… na przyciemnionym tle) i po ~0,8 s sam go zamyka.
+  // uf_pokaz_div/uf_schowaj_div (kod-serum/laboratorium-wyniki-2026-12-18.txt)
+  // robią przy tym jeszcze dwie widoczne rzeczy:
+  //   uf_selecty_on_off(0) — WSZYSTKIM <select> strony inline visibility:hidden
+  //     i lang=<poziom sprzed otwarcia>; przy zamknięciu uf_selecty_on_off(1)
+  //     → pola wyboru wizyty mrugałyby mimo ukrytego okna,
+  //   window.scrollTo(0,0) przy otwarciu i przy zamknięciu → skok na górę.
+  // Na czas automatu: okno i przesłona poziomu +1 (oraz każde okno
+  // z checkboxami słownika, gdyby poziom był inny) i komunikat wczytywania
+  // dostają opacity 0 bez klikania — nie visibility, bo findPueCloseButton
+  // szuka krzyżyka po widoczności; selecty schowane przez to otwarcie zostają
+  // widoczne; skok na (0,0) cofamy w obsłudze 'scroll' (leci przed
+  // malowaniem klatki). Gdy automat zostawia okno do ręcznego dokończenia,
+  // zdjęcie ukrycia po prostu je pokazuje — jak dawniej.
+  const procDodUkryjStyl = document.createElement('style');
+  procDodUkryjStyl.id = 'serum-ui-procdod-ukryj';
+  let procDodUkryty = false;
+
+  function ukryjSlownikNaCzasAutomatu() {
+    const uw = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+    const poziom = Number(uw.uf_p_poziom_div);
+    const ukryj = ['div.przegladarka:has(' + PROC_DOD_SELEKTOR_CHK + ')', '#_uf_komunikat', '#_uf_przeslona_komunikat'];
+    let selecty = '';
+    if (Number.isInteger(poziom) && poziom >= 0) {
+      ukryj.push('#_uf_przegladarka' + (poziom + 1), '#_uf_przeslona' + (poziom + 1));
+      selecty = ' select[lang="' + poziom + '"] { visibility: visible !important; }';
+    }
+    procDodUkryjStyl.textContent = ukryj.join(', ') + ' { opacity: 0 !important; pointer-events: none !important; }' + selecty;
+    document.documentElement.appendChild(procDodUkryjStyl);
+    procDodUkryty = true;
+
+    const x0 = window.scrollX;
+    const y0 = window.scrollY;
+    // Tylko skok dokładnie na (0,0) — zwykłe przewijanie kółkiem w tej
+    // chwili zostaje nietknięte.
+    const cofnijSkok = () => {
+      if ((x0 || y0) && window.scrollX === 0 && window.scrollY === 0) window.scrollTo(x0, y0);
+    };
+    window.addEventListener('scroll', cofnijSkok, { passive: true });
+    const t0 = Date.now();
+    return () => {
+      window.removeEventListener('scroll', cofnijSkok);
+      cofnijSkok(); // scrollTo(0,0) z zamknięcia jest synchroniczne — zdarzenie przyszłoby już po nas
+      procDodUkryjStyl.remove();
+      procDodUkryty = false;
+      return Date.now() - t0;
+    };
+  }
+
   async function czekajNaSlownik() {
     const doKiedy = Date.now() + PROC_DOD_OKNO_TIMEOUT_MS;
     for (;;) {
@@ -4168,7 +4222,7 @@
     dbg(
       'modProceduryDodatkowe: w BADANIU PRZEDMIOTOWYM wykryto ' +
         reguly.map((r) => r.procedura).join(', ') +
-        ' — otwieram słownik produktów dodatkowych'
+        ' — otwieram słownik produktów dodatkowych (niewidoczny)'
     );
 
     // Okno modalne zabiera fokus — zapamiętujemy, gdzie stał kursor, żeby po
@@ -4181,62 +4235,71 @@
       try { opis.setSelectionRange(kursor, kursor); } catch (_) {}
     };
 
-    if (!otworzSlownikProduktow()) {
-      dbg('modProceduryDodatkowe: nie znalazłem przycisku otwierającego słownik — przerywam');
-      return;
-    }
-
-    if (!(await czekajNaSlownik())) {
-      dbg('modProceduryDodatkowe: słownik nie otworzył się w ' + PROC_DOD_OKNO_TIMEOUT_MS + 'ms — przerywam');
-      return;
-    }
-
-    const zaznaczone = [];
-    for (const reg of reguly) {
-      if ((await zaznaczProcedure(reg.procedura)) === 'zaznaczono') zaznaczone.push(reg.procedura);
-    }
-
-    if (zaznaczone.length) {
-      const oknoDoWstawienia = znajdzOknoSlownika();
-      const wstaw = oknoDoWstawienia ? znajdzPrzyciskWstaw(oknoDoWstawienia) : null;
-      if (!wstaw) {
-        dbg('modProceduryDodatkowe: nie znalazłem przycisku „Wstaw” — zostawiam okno otwarte do ręcznego zatwierdzenia');
-        przywrocFokus();
+    // Ukrycie zdejmujemy na KAŻDEJ drodze wyjścia: okno zostawione do ręcznego
+    // dokończenia (brak „Wstaw”/krzyżyka, spóźnione otwarcie) ma być widać.
+    const pokaz = ukryjSlownikNaCzasAutomatu();
+    try {
+      if (!otworzSlownikProduktow()) {
+        dbg('modProceduryDodatkowe: nie znalazłem przycisku otwierającego słownik — przerywam');
         return;
       }
-      dbg('modProceduryDodatkowe: zaznaczono ' + zaznaczone.join(', ') + ' — klikam „Wstaw”');
-      wstaw.click();
 
-      const brak = await czekajNaDodanie(zaznaczone);
-      // Zapamiętujemy tylko pozycje POTWIERDZONE w tabeli — inaczej pozycja,
-      // która nigdy się nie wstawiła, zostałaby zaraz uznana za „skasowaną
-      // ręcznie” i zablokowana na resztę wizyty.
-      for (const nazwa of zaznaczone) {
-        if (!brak.includes(nazwa)) procDodDodanePrzezNas.add(nazwa);
+      if (!(await czekajNaSlownik())) {
+        dbg('modProceduryDodatkowe: słownik nie otworzył się w ' + PROC_DOD_OKNO_TIMEOUT_MS + 'ms — przerywam');
+        return;
       }
-      if (brak.length) {
-        dbg('modProceduryDodatkowe: po „Wstaw” nadal brak w ŚWIADCZENIACH: ' + brak.join(', '));
+
+      const zaznaczone = [];
+      for (const reg of reguly) {
+        if ((await zaznaczProcedure(reg.procedura)) === 'zaznaczono') zaznaczone.push(reg.procedura);
+      }
+
+      if (zaznaczone.length) {
+        const oknoDoWstawienia = znajdzOknoSlownika();
+        const wstaw = oknoDoWstawienia ? znajdzPrzyciskWstaw(oknoDoWstawienia) : null;
+        if (!wstaw) {
+          dbg('modProceduryDodatkowe: nie znalazłem przycisku „Wstaw” — zostawiam okno otwarte do ręcznego zatwierdzenia');
+          przywrocFokus();
+          return;
+        }
+        dbg('modProceduryDodatkowe: zaznaczono ' + zaznaczone.join(', ') + ' — klikam „Wstaw”');
+        wstaw.click();
+
+        const brak = await czekajNaDodanie(zaznaczone);
+        // Zapamiętujemy tylko pozycje POTWIERDZONE w tabeli — inaczej pozycja,
+        // która nigdy się nie wstawiła, zostałaby zaraz uznana za „skasowaną
+        // ręcznie” i zablokowana na resztę wizyty.
+        for (const nazwa of zaznaczone) {
+          if (!brak.includes(nazwa)) procDodDodanePrzezNas.add(nazwa);
+        }
+        if (brak.length) {
+          dbg('modProceduryDodatkowe: po „Wstaw” nadal brak w ŚWIADCZENIACH: ' + brak.join(', '));
+        } else {
+          dbg('modProceduryDodatkowe: ŚWIADCZENIA potwierdziły ' + zaznaczone.join(', '));
+        }
       } else {
-        dbg('modProceduryDodatkowe: ŚWIADCZENIA potwierdziły ' + zaznaczone.join(', '));
+        dbg('modProceduryDodatkowe: nie było nic nowego do zaznaczenia');
       }
-    } else {
-      dbg('modProceduryDodatkowe: nie było nic nowego do zaznaczenia');
-    }
 
-    const oknoKoncowe = znajdzOknoSlownika();
-    if (!oknoKoncowe) {
-      dbg('modProceduryDodatkowe: słownik zamknął się sam');
-    } else {
-      const krzyzyk = findPueCloseButton(oknoKoncowe);
-      if (krzyzyk) {
-        krzyzyk.click();
-        dbg('modProceduryDodatkowe: zamknięto słownik');
+      const oknoKoncowe = znajdzOknoSlownika();
+      if (!oknoKoncowe) {
+        dbg('modProceduryDodatkowe: słownik zamknął się sam');
       } else {
-        dbg('modProceduryDodatkowe: nie znalazłem krzyżyka słownika — zostawiam okno otwarte');
+        const krzyzyk = findPueCloseButton(oknoKoncowe);
+        if (krzyzyk) {
+          krzyzyk.click();
+          dbg('modProceduryDodatkowe: zamknięto słownik');
+        } else {
+          dbg('modProceduryDodatkowe: nie znalazłem krzyżyka słownika — zostawiam okno otwarte');
+        }
       }
-    }
 
-    przywrocFokus();
+      przywrocFokus();
+    } finally {
+      const ms = pokaz();
+      dbg('modProceduryDodatkowe: słownik ' + (znajdzOknoSlownika() ? 'ZOSTAJE (widoczny)' : 'zamknięty') +
+        ' — był niewidoczny przez ' + ms + 'ms');
+    }
   }
 
   function opoznienieProcedur() {
@@ -7568,7 +7631,9 @@
       isOverlayElementVisible(zakladka);
     // W trakcie kopiowania drogą awaryjną okno PODGLĄD WYNIKÓW (poziom 2)
     // otwieramy i zamykamy sami — przycisk zostaje, zamiast migać przy każdym zleceniu.
-    const zaslona = widoczna && !labCopyRunning ? mierz('lab:wklejZaslona', () => oknoSerumNadWizyta(zakladka)) : '';
+    // Tak samo niewidoczny słownik produktów dodatkowych (3.199, poziom 2 przez ~0,8 s).
+    const zaslona = widoczna && !labCopyRunning && !procDodUkryty
+      ? mierz('lab:wklejZaslona', () => oknoSerumNadWizyta(zakladka)) : '';
     // Log tylko przy zmianie przyczyny — gdyby przycisk znikał bez powodu,
     // od razu widać, CO uznaliśmy za okno na wierzchu.
     if (zaslona !== labWklejZaslonaLog) {
