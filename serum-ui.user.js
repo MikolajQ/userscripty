@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.197.0
+// @version      3.198.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Wklej ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, ponowne logowanie po błędzie 404 serwera przy logowaniu (odliczanie, najwyżej 3 próby), sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.197.0';
+  const SCRIPT_VERSION = '3.198.0';
 
   // =====================================================================
   // MODUŁ: „Sesja wygasła - rozpocznij od nowa” (/serum-web/no-session)
@@ -6071,7 +6071,7 @@
     if (z) z.remove();
   }
 
-  function uzupelnijTalie() {
+  function uzupelnijTalie(wTrakciePisania) {
     const pole = document.getElementById('ogolne_obwod_pasa_t');
     if (!pole) return;
     const znacznik = document.getElementById(TALIA_ZNACZNIK_ID);
@@ -6079,7 +6079,7 @@
     if (znacznik && !nasza) znacznik.remove();
     if (pole.value.trim() && !nasza) return;
     const w = taliaZFormularza();
-    if (w.powod) dbg('uzupelnijTalie: bez szacunku — ' + w.powod);
+    if (w.powod && !wTrakciePisania) dbg('uzupelnijTalie: bez szacunku — ' + w.powod);
     const nowa = w.talia || '';
     if (pole.value !== nowa) {
       pole.value = nowa;
@@ -6093,17 +6093,20 @@
     z.textContent = ' ≈ szacunek, nie pomiar';
     z.style.cssText = 'color:#ff9800;margin-left:6px;';
     pole.parentElement.appendChild(z);
-    dbg('uzupelnijTalie: wstawiono szacunek');
+    if (!wTrakciePisania) dbg('uzupelnijTalie: wstawiono szacunek');
   }
 
-  // „change” przychodzi przed przejściem fokusu, więc Tab zaznacza już gotową wartość
-  // i wpisanie własnej od razu ją zastępuje.
+  // „input” — szacunek od razu przy pisaniu, bez wychodzenia z pola (3.198); niedokończone
+  // liczby („1”, „17”) odpadają na zakresach wzrostu/BMI. „change” zostaje dla wartości
+  // zmienionych przez Serum (f_sprawdz_czy_liczba czyści błędne) i dla logu z powodem.
   document.addEventListener('change', (e) => {
     const id = e.target && e.target.id;
     if (id === 'ogolne_wzrost_t' || id === 'ogolne_masa_ciala_t') uzupelnijTalie();
   });
   document.addEventListener('input', (e) => {
-    if (e.target && e.target.id === 'ogolne_obwod_pasa_t') usunZnacznikTalii();
+    const id = e.target && e.target.id;
+    if (id === 'ogolne_obwod_pasa_t') usunZnacznikTalii();
+    else if (id === 'ogolne_wzrost_t' || id === 'ogolne_masa_ciala_t') uzupelnijTalie(true);
   });
   // „Wstaw” z historii (także przez „Skopiuj ostatnie”) ustawia pola bez natywnego „change”.
   document.addEventListener('click', (e) => {
