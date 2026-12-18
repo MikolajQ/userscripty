@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.195.0
+// @version      3.196.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Wklej ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, ponowne logowanie po błędzie 404 serwera przy logowaniu (odliczanie, najwyżej 3 próby), sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.195.0';
+  const SCRIPT_VERSION = '3.196.0';
 
   // =====================================================================
   // MODUŁ: „Sesja wygasła - rozpocznij od nowa” (/serum-web/no-session)
@@ -3135,7 +3135,10 @@
     const duration = opts.durationMs ?? 10_000;
     toastTimer = setTimeout(() => {
       toast.style.opacity = '0';
-      setTimeout(() => toast.remove(), 200);
+      // Nowy dymek w tych 200 ms usuwa ten wcześniej, a remove() na odłączonym
+      // elemencie to w Serum wyjątek (Prototype.js podmienia Element#remove na
+      // parentNode.removeChild — test-lab-wklej-tlo.html, 3.196).
+      setTimeout(() => { if (toast.isConnected) toast.remove(); }, 200);
     }, duration);
   }
 
@@ -6836,14 +6839,18 @@
     return m ? `${m[1]}.${m[2]}.${m[3]}` : '';
   }
 
-  function parseLabResultRow(row) {
+  // tekst(el): innerText z okna podglądu (droga przez okno) albo
+  // labTekstBezRenderu dla odpowiedzi pobranej w tle (3.196, szablon bez układu).
+  const labInnerText = (el) => el?.innerText;
+
+  function parseLabResultRow(row, tekst = labInnerText) {
     const cells = [...row.querySelectorAll('td')];
     if (cells.length < 8) return null; // wiersze nagłówka/sekcji mają <th> lub 1-2 <td>
-    const nazwa = normalizeLabText(cells[0]?.innerText);
-    const jednostka = normalizeLabText(cells[1]?.innerText);
-    const normy = normalizeLabText(cells[2]?.innerText);
-    const wartosc = normalizeLabText(cells[3]?.innerText);
-    const czasWykonania = normalizeLabText(cells[6]?.innerText);
+    const nazwa = normalizeLabText(tekst(cells[0]));
+    const jednostka = normalizeLabText(tekst(cells[1]));
+    const normy = normalizeLabText(tekst(cells[2]));
+    const wartosc = normalizeLabText(tekst(cells[3]));
+    const czasWykonania = normalizeLabText(tekst(cells[6]));
     if (!nazwa || !wartosc) return null;
     return { nazwa, jednostka, normy, wartosc, czasWykonania };
   }
@@ -6853,22 +6860,174 @@
   // niż 8 komórek i parseLabResultRow je pomija). Nazwa sekcji jest potrzebna,
   // żeby odróżnić parametry moczu od krwi — np. „Glukoza” z moczu nie może
   // wpaść do grupy glukoza/insulina z krwi.
-  function extractLabResultRows(popupTable) {
+  function extractLabResultRows(popupTable, tekst = labInnerText) {
     const out = [];
     let sekcja = '';
     for (const tr of popupTable.querySelectorAll('tr')) {
-      const parsed = parseLabResultRow(tr);
+      const parsed = parseLabResultRow(tr, tekst);
       if (parsed) {
         out.push({ ...parsed, sekcja });
         continue;
       }
       const cells = tr.querySelectorAll('td');
       if (cells.length && cells.length < 4) {
-        const text = normalizeLabText(tr.innerText);
+        const text = normalizeLabText(tekst(tr));
         if (text) sekcja = text;
       }
     }
     return out;
+  }
+
+  // --- „Wklej ostatnie wyniki” W TLE (3.196) ---
+  // Prośba użytkownika 18.12: przeskok na LABORATORIUM, okno PODGLĄD WYNIKÓW
+  // i powrót na DANE WIZYTY (z przesłoną „Trwa przetwarzanie danych”) mocno
+  // migają. Zrzut lab-wyniki-tlo-zrzut v1/v2 18.12.2026 (serum-struktura:
+  // struktura/laboratorium.md, kod-serum/laboratorium-wyniki-2026-12-18.txt):
+  //   przycisk „Wyniki”: <a href="javascript:f_wyniki_zlecenie_c(<idzlecenia>,<idpacjenta>);">
+  //   f_wyniki_zlecenie_c(idzlecenia,idpacjenta) liczy parametry w chwili
+  //     wywołania (#hid_zakladki_aktywna, uf_pobierz_nazwe_modulu()) i woła
+  //     uf_ajax("ap_laboratorium_zlec_hl7_2.podglad_wynikow_wiele", …, "fr_f_wyniki_zlecenie_c(rTxt)"),
+  //   fr_f_wyniki_zlecenie_c(rTxt) = uf_pokaz_div(rTxt,1,1,'Podgląd wyników')
+  //     — samo okno, żadnych innych skutków (nic nie oznacza jako przejrzane),
+  //   odpowiedź (0,65 s, 4,5 tys. zn.) to fragment HTML bez <script> z jedną
+  //     table.wiersz_niski.przyklej: tr.tr_naglowek „Nazwa parametru | Jednostka |
+  //     Wart. Ref. | Wynik | Znacznik | Wykonujący | Czas wykonania | Zatwierdzający |
+  //     Akcja”, wiersze tr.tr_sekcja (zagnieżdżona table.tab_sekcja_nowa z nazwą
+  //     sekcji) i wiersze wyników po 9 <td> — te same indeksy co w oknie,
+  //   Serum samo wczytuje LABORATORIUM do UKRYTEJ zakładki zaraz po otwarciu
+  //     wizyty (w obu zrzutach tabela była, choć nikt w zakładkę nie wchodził).
+  // Wołamy KOPIĘ f_wyniki_zlecenie_c, w której jedyna zmiana to literał
+  // callbacku — zapytanie identyczne z kliknięciem, odpowiedź trafia do nas,
+  // okno się nie otwiera. Globalnych funkcji Serum nie podmieniamy (ręczne
+  // „Wyniki” działa w tym czasie normalnie). Kod w stronie, bo eval i callback
+  // z uf_ajax muszą być w kontekście strony; wynik wraca zdarzeniem jak przy
+  // „Historii wizyt w tle”. Inny kod Serum niż znany kształt (brak literału,
+  // argumenty nie-literały) → komunikat, a serum-ui idzie starą drogą przez okno.
+  function labWynikiTloStronie() {
+    if (window.__serumUiLabWynikiTlo) return;
+    var RE_LIT = /(["'])fr_f_wyniki_zlecenie_c\(rTxt\)\1/g;
+    var RE_WYW = /\bf_wyniki_zlecenie_c\s*\(([^()]*)\)/;
+    var nr = 0;
+    window.__serumUiLabWynikiOdp = function (rTxt, n) {
+      try { document.dispatchEvent(new CustomEvent('serum-lab-wyniki-tlo', { detail: n + '\t' + rTxt })); } catch (e) {}
+    };
+    window.__serumUiLabWynikiTlo = function (kodPrzycisku) {
+      var f = window.f_wyniki_zlecenie_c;
+      if (typeof f !== 'function') return 'brak funkcji f_wyniki_zlecenie_c';
+      var src = String(f);
+      var lit = src.match(RE_LIT);
+      if (!lit || lit.length !== 1) return 'inny kod f_wyniki_zlecenie_c (literał callbacku ' + (lit ? lit.length : 0) + '×)';
+      var m = RE_WYW.exec(String(kodPrzycisku || ''));
+      if (!m) return 'przycisk „Wyniki” bez wywołania f_wyniki_zlecenie_c(…)';
+      var args = [];
+      var czesci = m[1].split(',');
+      for (var i = 0; i < czesci.length; i++) {
+        var t = czesci[i].replace(/^\s+|\s+$/g, '');
+        if (/^-?\d+$/.test(t)) args.push(Number(t));
+        else if (/^'[^'\\]*'$|^"[^"\\]*"$/.test(t)) args.push(t.slice(1, -1));
+        else if (!(t === '' && czesci.length === 1)) return 'argumenty „Wyniki” to nie same literały';
+      }
+      nr++;
+      var kopia;
+      try {
+        kopia = (0, eval)('(' + src.replace(RE_LIT, '"__serumUiLabWynikiOdp(rTxt,' + nr + ')"') + ')');
+      } catch (e) { return 'kopia f_wyniki_zlecenie_c: ' + (e && e.message || e); }
+      try { kopia.apply(null, args); } catch (e) { return 'wywołanie kopii: ' + (e && e.message || e); }
+      return 'OK ' + nr;
+    };
+  }
+
+  wstrzyknijDoStrony(labWynikiTloStronie);
+
+  const LAB_TLO_LIMIT_MS = 8000;
+  const labTloOczekujace = new Map();
+
+  document.addEventListener('serum-lab-wyniki-tlo', (e) => {
+    const d = String(e.detail || '');
+    const tab = d.indexOf('\t');
+    const nr = Number(d.slice(0, tab));
+    const gotowe = labTloOczekujace.get(nr);
+    if (!gotowe) return; // po limicie czasu — poszliśmy już starą drogą
+    labTloOczekujace.delete(nr);
+    gotowe(d.slice(tab + 1));
+  });
+
+  // Podgląd wyników jednego zlecenia w tle → { rTxt, ms } albo { blad }.
+  function labTloPobierz(btn, limitMs) {
+    const uw = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+    const kod = (btn.getAttribute('href') || '') + '\n' + (btn.getAttribute('onclick') || '');
+    let stan;
+    try {
+      stan = typeof uw.__serumUiLabWynikiTlo === 'function' ? String(uw.__serumUiLabWynikiTlo(kod)) : 'brak kodu serum-ui w stronie';
+    } catch (e) {
+      stan = 'wyjątek: ' + (e?.message || e);
+    }
+    const m = /^OK (\d+)$/.exec(stan);
+    if (!m) return Promise.resolve({ blad: stan });
+    const nr = Number(m[1]);
+    const t0 = Date.now();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        labTloOczekujace.delete(nr);
+        resolve({ blad: 'brak odpowiedzi po ' + limitMs + 'ms' });
+      }, limitMs);
+      labTloOczekujace.set(nr, (rTxt) => {
+        clearTimeout(timer);
+        resolve({ rTxt, ms: Date.now() - t0 });
+      });
+    });
+  }
+
+  function tabelaWynikowZOdpowiedzi(rTxt) {
+    // <template>: bez wykonywania skryptów, bez ładowania obrazków, bez układu.
+    const tpl = document.createElement('template');
+    tpl.innerHTML = rTxt;
+    for (const t of tpl.content.querySelectorAll('table')) if (isResultsPopupTableEl(t)) return t;
+    return null;
+  }
+
+  // Jak innerText dla treści tabeli podglądu, ale bez renderowania (w szablonie
+  // innerText = textContent, a ten skleja słowa rozdzielone <br> i komórki):
+  // <br>, komórki i bloki → odstęp, bez <script>/<style> i elementów
+  // z display:none w style. Zrzut 18.12: 0 różnic pól względem innerText
+  // wyrenderowanej kopii, ukrytych stylem elementów w komórkach brak.
+  const RE_LAB_BLOK = /^(BR|TD|TH|TR|TBODY|TABLE|DIV|P|LI|UL|OL|H[1-6])$/;
+  function labTekstBezRenderu(el) {
+    if (!el) return '';
+    let s = '';
+    (function idz(n) {
+      for (let c = n.firstChild; c; c = c.nextSibling) {
+        if (c.nodeType === 3) { s += c.nodeValue; continue; }
+        if (c.nodeType !== 1) continue;
+        const tag = c.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || /display\s*:\s*none/i.test(c.getAttribute('style') || '')) continue;
+        if (RE_LAB_BLOK.test(tag)) s += ' ';
+        idz(c);
+      }
+    })(el);
+    return s;
+  }
+
+  // Wszystkie zlecenia z najnowszego dnia równolegle; kolejność wyników = kolejność
+  // przycisków. Jakikolwiek błąd → null (cała stara droga przez okno — Serum
+  // wtedy samo pokaże ewentualny błąd serwera, jak przy kliknięciu).
+  async function pobierzWynikiWTle(btns) {
+    const t0 = Date.now();
+    const odp = await Promise.all(btns.map((b) => labTloPobierz(b, LAB_TLO_LIMIT_MS)));
+    const tabele = [];
+    for (let i = 0; i < odp.length; i++) {
+      const o = odp[i];
+      const t = o.blad ? null : tabelaWynikowZOdpowiedzi(o.rTxt);
+      if (!t) {
+        dbg('modLabKopiujWyniki: w tle nie wyszło (zlecenie ' + (i + 1) + '/' + btns.length + ': ' +
+          (o.blad || 'odpowiedź bez tabeli „Nazwa parametru”, ' + o.rTxt.length + ' zn.') + ') — okno PODGLĄD WYNIKÓW jak dawniej');
+        return null;
+      }
+      tabele.push(t);
+    }
+    dbg('modLabKopiujWyniki: w tle ' + btns.length + ' zlecenie/zleceń w ' + (Date.now() - t0) + 'ms (' +
+      odp.map((o) => o.ms + 'ms/' + o.rTxt.length + ' zn.').join(', ') + ')');
+    return tabele;
   }
 
   function isUrineLabRow(row) {
@@ -7022,7 +7181,9 @@
   }
 
   // opcje (3.190, przycisk „Wklej ostatnie wyniki”): table — tabela zleceń
-  // już znaleziona w sekcji LABORATORIUM wizyty, anchorRect — skąd dymki.
+  // już znaleziona w sekcji LABORATORIUM wizyty, anchorRect — skąd dymki,
+  // wynikiWTle (3.196) — tabele wyników pobrane w tle, po jednej na zlecenie
+  // z najnowszego dnia (wtedy bez okna PODGLĄD WYNIKÓW).
   async function runKopiujOstatnieWyniki(opcje) {
     if (labCopyRunning) return;
     labCopyRunning = true;
@@ -7047,7 +7208,30 @@
       let closedAll = true;
       let openedAny = false;
 
-      for (let i = 0; i < wynikiBtns.length; i++) {
+      const dodajWiersze = (rowsZTabeli, i) => {
+        const rows = rowsZTabeli.filter((row) => !shouldExcludeLabResult(row));
+
+        // Badanie moczu dostaje własny „batch” (osobny blok w tekście — sekcje
+        // rozdziela pusty wiersz) i flagę bezGrupy, żeby grupowanie wyników
+        // (np. glukoza/insulina) nie wyciągało parametrów moczu z ich bloku.
+        let subBatch = 0;
+        let prevUrine = null;
+        for (const row of rows) {
+          const urine = isUrineLabRow(row);
+          if (prevUrine !== null && urine !== prevUrine) subBatch++;
+          prevUrine = urine;
+          allRows.push({ ...row, collectOrder: allRows.length, batchId: i + ':' + subBatch, bezGrupy: urine });
+        }
+        if (!headerDate) headerDate = rows.map((r) => formatLabDate(r.czasWykonania)).find(Boolean) || '';
+      };
+
+      const wTle = opcje?.wynikiWTle;
+      if (wTle) {
+        openedAny = true;
+        wTle.forEach((tab, i) => dodajWiersze(extractLabResultRows(tab, labTekstBezRenderu), i));
+      }
+
+      for (let i = 0; !wTle && i < wynikiBtns.length; i++) {
         if (!wynikiBtns[i]?.isConnected) continue;
 
         const beforeSig = getResultsPopupSignature();
@@ -7063,20 +7247,7 @@
         }
         openedAny = true;
 
-        const rows = extractLabResultRows(popupTable).filter((row) => !shouldExcludeLabResult(row));
-
-        // Badanie moczu dostaje własny „batch” (osobny blok w tekście — sekcje
-        // rozdziela pusty wiersz) i flagę bezGrupy, żeby grupowanie wyników
-        // (np. glukoza/insulina) nie wyciągało parametrów moczu z ich bloku.
-        let subBatch = 0;
-        let prevUrine = null;
-        for (const row of rows) {
-          const urine = isUrineLabRow(row);
-          if (prevUrine !== null && urine !== prevUrine) subBatch++;
-          prevUrine = urine;
-          allRows.push({ ...row, collectOrder: allRows.length, batchId: i + ':' + subBatch, bezGrupy: urine });
-        }
-        if (!headerDate) headerDate = rows.map((r) => formatLabDate(r.czasWykonania)).find(Boolean) || '';
+        dodajWiersze(extractLabResultRows(popupTable), i);
 
         const tZamkniecie = Date.now();
         const closed = await tryClosePodgladWynikow();
@@ -7108,7 +7279,7 @@
       copyTextToClipboard(text);
       dbg(
         'modLabKopiujWyniki: skopiowano ' + allRows.length + ' parametrów z ' + wynikiBtns.length +
-        ' zlecenia/zleceń (' + (headerDate || 'brak daty') + ') w ' + (Date.now() - tStart) + 'ms'
+        ' zlecenia/zleceń (' + (headerDate || 'brak daty') + ', ' + (wTle ? 'w tle' : 'przez okno') + ') w ' + (Date.now() - tStart) + 'ms'
       );
 
       const opis = await przelaczNaDaneWizyty(4000);
@@ -7136,6 +7307,9 @@
   // gdy #wize_sekcja_laboratorium jest pusta), czeka na tabelę zleceń i
   // przekazuje ją do runKopiujOstatnieWyniki, który jak dotąd wraca na
   // DANE WIZYTY i wkleja wyniki do BADANIA PRZEDMIOTOWEGO.
+  // Od 3.196 najpierw W TLE (pobierzWynikiWTle): lista z ukrytej zakładki,
+  // wyniki bez okna, bez przełączania zakładek — na DANE WIZYTY nic nie miga.
+  // Droga przez zakładkę i okno zostaje jako awaryjna.
   let labWklejBtnEl = null;
   const LAB_WKLEJ_LIMIT_MS = 10000;
 
@@ -7168,24 +7342,83 @@
     }
   }
 
+  // Lista zleceń BEZ przełączania zakładki (3.196). Serum samo wczytuje
+  // LABORATORIUM do ukrytej #wize_sekcja_laboratorium zaraz po otwarciu wizyty
+  // (zrzut 18.12), więc zwykle tabela już jest. Gdy jeszcze nie —
+  // wiz_f_sekcja_laboratorium('N'), czyli to, co Serum woła przy wejściu
+  // w zakładkę, z 'N' = bez przesłony (f_wiz_przeslona('N') → brak komunikatu;
+  // gdy wczytywanie już trwa, pobieram="T", funkcja sama nic nie robi),
+  // i czekamy, aż tabela przetrwa 300 ms bez podmiany (przyklejony nagłówek).
+  async function listaZlecenWTle(timeoutMs) {
+    const gotowa = tabelaZlecenWizyty();
+    if (gotowa) return gotowa;
+    const uw = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+    if (typeof uw.wiz_f_sekcja_laboratorium !== 'function') return null;
+    try {
+      uw.wiz_f_sekcja_laboratorium('N');
+    } catch (e) {
+      dbg('modLabWklejWyniki: wiz_f_sekcja_laboratorium(\'N\') — wyjątek ' + (e?.message || e));
+      return null;
+    }
+    const start = Date.now();
+    for (;;) {
+      if (Date.now() - start > timeoutMs) return null;
+      const t = tabelaZlecenWizyty();
+      if (t) {
+        await sleepMs(300);
+        if (tabelaZlecenWizyty() === t && t.isConnected) return t;
+      } else {
+        await sleepMs(LAB_POLL_MS);
+      }
+    }
+  }
+
+  // W trakcie pracy w tle nic się nie przełącza, więc znak, że klik zadziałał,
+  // daje sam przycisk (przygaszony, kursor „w toku”) — bez zmiany tekstu,
+  // żeby nie zmieniać szerokości i położenia.
+  function przyciskWklejWToku(wToku) {
+    const b = labWklejBtnEl;
+    if (!b) return;
+    b.style.opacity = wToku ? '0.55' : '';
+    b.style.cursor = wToku ? 'progress' : 'pointer';
+  }
+
   async function runWklejOstatnieWyniki() {
     if (labCopyRunning) return;
     const anchorRect = labWklejBtnEl?.getBoundingClientRect();
     const tStart = Date.now();
     labCopyRunning = true;
+    przyciskWklejWToku(true);
     let table = null;
+    let wynikiWTle = null;
     try {
-      table = await otworzZakladkeLaboratorium(LAB_WKLEJ_LIMIT_MS);
+      try {
+        table = await listaZlecenWTle(LAB_WKLEJ_LIMIT_MS);
+        if (table) {
+          const btns = findLatestWynikiButtons(table);
+          // Bez zleceń z wynikami komunikat da runKopiujOstatnieWyniki — bez otwierania zakładki.
+          if (btns.length) {
+            wynikiWTle = await pobierzWynikiWTle(btns);
+            if (!wynikiWTle) table = null;
+          }
+        } else {
+          dbg('modLabWklejWyniki: lista zleceń nie wczytała się w tle po ' + (Date.now() - tStart) + 'ms — otwieram zakładkę');
+        }
+        // Droga awaryjna (do 3.195 jedyna): zakładka LABORATORIUM + okno PODGLĄD WYNIKÓW.
+        if (!table) table = await otworzZakladkeLaboratorium(LAB_WKLEJ_LIMIT_MS);
+      } finally {
+        labCopyRunning = false;
+      }
+      if (!table) {
+        dbg('modLabWklejWyniki: brak tabeli zleceń w LABORATORIUM po ' + (Date.now() - tStart) + 'ms');
+        showToast('Nie udało się otworzyć listy zleceń LABORATORIUM', { anchorRect });
+        return;
+      }
+      dbg('modLabWklejWyniki: LABORATORIUM gotowe w ' + (Date.now() - tStart) + 'ms' + (wynikiWTle ? ' (w tle)' : ''));
+      await runKopiujOstatnieWyniki({ table, anchorRect, wynikiWTle });
     } finally {
-      labCopyRunning = false;
+      przyciskWklejWToku(false);
     }
-    if (!table) {
-      dbg('modLabWklejWyniki: brak tabeli zleceń w LABORATORIUM po ' + (Date.now() - tStart) + 'ms');
-      showToast('Nie udało się otworzyć listy zleceń LABORATORIUM', { anchorRect });
-      return;
-    }
-    dbg('modLabWklejWyniki: LABORATORIUM gotowe w ' + (Date.now() - tStart) + 'ms');
-    await runKopiujOstatnieWyniki({ table, anchorRect });
   }
 
   // Czy nad oknem wizyty jest inne okno Serum. Bez sprawdzania pikseli
@@ -7216,8 +7449,8 @@
     const zakladka = document.getElementById('wize_zakladka_laboratorium');
     const widoczna = zakladka && !mierz('lab:oknoRecept', oknoReceptOtwarte) &&
       isOverlayElementVisible(zakladka);
-    // W trakcie kopiowania okno PODGLĄD WYNIKÓW (poziom 2) otwieramy i
-    // zamykamy sami — przycisk zostaje, zamiast migać przy każdym zleceniu.
+    // W trakcie kopiowania drogą awaryjną okno PODGLĄD WYNIKÓW (poziom 2)
+    // otwieramy i zamykamy sami — przycisk zostaje, zamiast migać przy każdym zleceniu.
     const zaslona = widoczna && !labCopyRunning ? mierz('lab:wklejZaslona', () => oknoSerumNadWizyta(zakladka)) : '';
     // Log tylko przy zmianie przyczyny — gdyby przycisk znikał bez powodu,
     // od razu widać, CO uznaliśmy za okno na wierzchu.
