@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.196.0
+// @version      3.197.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Wklej ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, ponowne logowanie po błędzie 404 serwera przy logowaniu (odliczanie, najwyżej 3 próby), sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.196.0';
+  const SCRIPT_VERSION = '3.197.0';
 
   // =====================================================================
   // MODUŁ: „Sesja wygasła - rozpocznij od nowa” (/serum-web/no-session)
@@ -513,6 +513,7 @@
     'serum-ui-ipom-etykieta',
     'serum-ui-ipom-nastepny',
     'serum-ui-sms-kody',
+    'serum-ui-talia-szacunek',
   ]);
 
   // Mutacje, które NIGDY nie interesują żadnego modułu — czysty szum.
@@ -6005,6 +6006,119 @@
     showToast('Wstawiono pomiary z ' + dataTxt, { anchorRect: przycisk.getBoundingClientRect(), durationMs: 2500 });
   }
 
+  // --- ANTROPOMETRIA: szacowany „Obwód talii” ze wzrostu, masy, płci i wieku ---
+  //
+  // Wzór: Bozeman i in., BMC Med Res Methodol 2012;12:115 (NHANES 2001–02, dorośli, BMI ≤ 40),
+  // bez składników dla grup etnicznych:
+  //   M: 22,61306 + 2,520738·BMI + 0,1583812·wiek
+  //   K: 28,81919 + 2,218007·BMI, a od 35 lat jeszcze − 3,688953 + 0,125975·wiek
+  // Połowa osób mieści się w ok. ±3 cm (M) i ±4 cm (K) od wyniku — to szacunek, nie pomiar,
+  // dlatego obok pola jest znacznik „szacunek”, dopóki wartość nie zostanie zmieniona ręcznie.
+  // Płeć i wiek: PESEL z #wiz_e_pacjent_t (wiz_f_wstaw_pacjenci wpisuje tam „pesel”), tylko gdy
+  // okno dotyczy pacjenta z otwartej wizyty (id w onclick f_ant_wstaw_ostatnie = #wiz_e_pacjent_w).
+  // Wartość wpisana ręcznie lub wstawiona z historii nigdy nie jest nadpisywana.
+  const TALIA_ZNACZNIK_ID = 'serum-ui-talia-szacunek';
+
+  // PESEL → { plec: 'M'|'K', wiek } albo null (zła długość, data lub suma kontrolna).
+  function daneZPeselu(pesel, dzis) {
+    if (!/^\d{11}$/.test(pesel)) return null;
+    const c = pesel.split('').map(Number); // nie Array.from(x, fn): Prototype.js gubi fn
+    const wagi = [1, 3, 7, 9, 1, 3, 7, 9, 1, 3];
+    let suma = 0;
+    for (let i = 0; i < 10; i++) suma += c[i] * wagi[i];
+    if ((10 - (suma % 10)) % 10 !== c[10]) return null;
+    const mm = c[2] * 10 + c[3];
+    const rok = [1900, 2000, 2100, 2200, 1800][Math.floor(mm / 20)] + c[0] * 10 + c[1];
+    const mies = mm % 20;
+    const dzien = c[4] * 10 + c[5];
+    if (mies < 1 || mies > 12 || dzien < 1 || dzien > 31) return null;
+    let wiek = dzis.getFullYear() - rok;
+    if (dzis.getMonth() + 1 < mies || (dzis.getMonth() + 1 === mies && dzis.getDate() < dzien)) wiek--;
+    return { plec: c[9] % 2 ? 'M' : 'K', wiek };
+  }
+
+  function szacujTalie(plec, wiek, bmi) {
+    if (plec === 'M') return Math.round(22.61306 + 2.520738 * bmi + 0.1583812 * wiek);
+    return Math.round(28.81919 + 2.218007 * bmi + (wiek >= 35 ? -3.688953 + 0.125975 * wiek : 0));
+  }
+
+  // Szacunek dla bieżących pól albo { powod } (bez danych pacjenta — trafia do logu).
+  function taliaZFormularza() {
+    const liczba = (id) => {
+      const el = document.getElementById(id);
+      const t = el ? el.value.trim().replace(',', '.') : '';
+      return t ? Number(t) : NaN;
+    };
+    const wzrost = liczba('ogolne_wzrost_t');
+    const masa = liczba('ogolne_masa_ciala_t');
+    if (!(wzrost > 0 && masa > 0)) return { powod: '' }; // jeszcze nie wpisano obu
+    const bmi = masa / (wzrost * wzrost) * 10000;
+    if (wzrost < 120 || wzrost > 230 || bmi < 14 || bmi > 40) return { powod: 'wzrost/BMI poza zakresem wzoru' };
+    const sekcja = document.getElementById('div_ant_sekcja_pomiary');
+    const link = sekcja && sekcja.querySelector('a[onclick*="f_ant_wstaw_ostatnie("]');
+    const m = link && /f_ant_wstaw_ostatnie\(\s*['"]?(\d+)/.exec(link.getAttribute('onclick'));
+    const idWizyty = document.getElementById('wiz_e_pacjent_w');
+    if (!m || !idWizyty || idWizyty.value.trim() !== m[1]) return { powod: 'okno nie należy do pacjenta z otwartej wizyty' };
+    const polePesel = document.getElementById('wiz_e_pacjent_t');
+    const pac = polePesel && daneZPeselu(polePesel.value.trim(), new Date());
+    if (!pac) return { powod: 'brak poprawnego numeru PESEL (płeć nieznana)' };
+    if (pac.wiek < 18) return { powod: 'wiek poniżej 18 lat' };
+    return { talia: String(szacujTalie(pac.plec, pac.wiek, bmi)) };
+  }
+
+  function usunZnacznikTalii() {
+    const z = document.getElementById(TALIA_ZNACZNIK_ID);
+    if (z) z.remove();
+  }
+
+  function uzupelnijTalie() {
+    const pole = document.getElementById('ogolne_obwod_pasa_t');
+    if (!pole) return;
+    const znacznik = document.getElementById(TALIA_ZNACZNIK_ID);
+    const nasza = !!znacznik && pole.value === znacznik.dataset.wartosc;
+    if (znacznik && !nasza) znacznik.remove();
+    if (pole.value.trim() && !nasza) return;
+    const w = taliaZFormularza();
+    if (w.powod) dbg('uzupelnijTalie: bez szacunku — ' + w.powod);
+    const nowa = w.talia || '';
+    if (pole.value !== nowa) {
+      pole.value = nowa;
+      pole.dispatchEvent(new Event('change', { bubbles: true })); // Serum: f_oblicz_whr
+    }
+    usunZnacznikTalii();
+    if (!nowa) return;
+    const z = document.createElement('span');
+    z.id = TALIA_ZNACZNIK_ID;
+    z.dataset.wartosc = nowa;
+    z.textContent = ' ≈ szacunek, nie pomiar';
+    z.style.cssText = 'color:#ff9800;margin-left:6px;';
+    pole.parentElement.appendChild(z);
+    dbg('uzupelnijTalie: wstawiono szacunek');
+  }
+
+  // „change” przychodzi przed przejściem fokusu, więc Tab zaznacza już gotową wartość
+  // i wpisanie własnej od razu ją zastępuje.
+  document.addEventListener('change', (e) => {
+    const id = e.target && e.target.id;
+    if (id === 'ogolne_wzrost_t' || id === 'ogolne_masa_ciala_t') uzupelnijTalie();
+  });
+  document.addEventListener('input', (e) => {
+    if (e.target && e.target.id === 'ogolne_obwod_pasa_t') usunZnacznikTalii();
+  });
+  // „Wstaw” z historii (także przez „Skopiuj ostatnie”) ustawia pola bez natywnego „change”.
+  document.addEventListener('click', (e) => {
+    const a = e.target && e.target.closest ? e.target.closest('a[onclick]') : null;
+    if (a && /f_ant_wstaw_historia_data\(|f_przenies_wartoscz_historii\(/.test(a.getAttribute('onclick'))) uzupelnijTalie();
+  });
+
+  // Serum czyści pola po zapisie — znacznik nie może zostać przy pustym polu.
+  function modTaliaZnacznik() {
+    const z = document.getElementById(TALIA_ZNACZNIK_ID);
+    if (!z) return;
+    const pole = document.getElementById('ogolne_obwod_pasa_t');
+    if (!pole || pole.value !== z.dataset.wartosc) z.remove();
+  }
+
   // --- LEKI PRZEPISANE (karta IPOM): „Wybierz” na zielono, gdy lek był ---
   // --- przepisany w ciągu ostatnich 12 miesięcy                          ---
   //
@@ -7835,6 +7949,7 @@
     ['modIpomWierszEdytuj', modIpomWierszEdytuj],
     ['modLekiPrzepisaneSwieze', modLekiPrzepisaneSwieze],
     ['modPomiaryKopiuj', modPomiaryKopiuj],
+    ['modTaliaZnacznik', modTaliaZnacznik],
     ['modZapiszDrukuj', modZapiszDrukuj],
     ['modPodgladWydrukuFokus', modPodgladWydrukuFokus],
     ['markPatientCells', markPatientCells],
