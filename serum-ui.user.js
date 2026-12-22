@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.201.0
+// @version      3.202.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Wklej ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, ponowne logowanie po błędzie 404 serwera przy logowaniu (odliczanie, najwyżej 3 próby), sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.201.0';
+  const SCRIPT_VERSION = '3.202.0';
 
   // =====================================================================
   // MODUŁ: „Sesja wygasła - rozpocznij od nowa” (/serum-web/no-session)
@@ -1687,6 +1687,15 @@
     return IPOM_ICD.has(kod);
   }
 
+  // Rozszerzenie spoza listy, którego kod podstawowy na niej jest (E11.9 → „E11”,
+  // I20.0 → '' bo I20 nie ma). Takie kody też sugerują IPOM, z prośbą o korektę
+  // na kod podstawowy (3.202, prośba 22.12).
+  function ipomKodPodstawowy(kod) {
+    if (IPOM_ICD.has(kod) || !/^[A-Z]\d\d\.\d/.test(kod)) return '';
+    const p = kod.slice(0, 3);
+    return IPOM_ICD.has(p) ? p : '';
+  }
+
   function ipomKodyZTabeli(tabela) {
     const wiersze = tabela.rows;
     const n = wiersze.length;
@@ -1709,7 +1718,7 @@
         const tr = wiersze[i];
         if (tr === naglowek) continue;
         const kod = (tr.cells[kol]?.textContent || '').trim().toUpperCase();
-        if (kod && ipomKodWskazany(kod) && kody.indexOf(kod) < 0) kody.push(kod);
+        if (kod && (ipomKodWskazany(kod) || ipomKodPodstawowy(kod)) && kody.indexOf(kod) < 0) kody.push(kod);
       }
     }
     ipomIcdCache.set(tabela, { n, pierwszy, ostatni, kody });
@@ -1724,21 +1733,28 @@
   // Podczas pisania _w chwilowo ma niepełny kod (np. „I1”) — ipomKodWskazany go odrzuci.
   const IPOM_WIZYTA_ICD_MAX = 6;
 
-  // Kody z listy użytkownika: bieżąca wizyta + obie sekcje historii (puste = brak sugestii).
+  // Bieżąca wizyta + obie sekcje historii: kody = wprost z listy, korekta =
+  // „E11.9 → E11” (pominięte, gdy kod podstawowy też jest). Oba puste = brak sugestii.
   function ipomKodySugestii() {
     const wszystkie = [];
     for (let i = 1; i <= IPOM_WIZYTA_ICD_MAX; i++) {
       const pole = document.getElementById('wizb_rozpoznanie_' + i + '_w');
       if (!pole) break;
       const kod = pole.value.trim().toUpperCase();
-      if (kod && ipomKodWskazany(kod) && wszystkie.indexOf(kod) < 0) wszystkie.push(kod);
+      if (kod && (ipomKodWskazany(kod) || ipomKodPodstawowy(kod)) && wszystkie.indexOf(kod) < 0) wszystkie.push(kod);
     }
     for (const id of IPOM_SEKCJE_ICD) {
       const tabela = document.getElementById(id)?.closest('table.form')?.querySelector('table.dane');
       if (!tabela) continue;
       for (const k of ipomKodyZTabeli(tabela)) if (wszystkie.indexOf(k) < 0) wszystkie.push(k);
     }
-    return wszystkie;
+    const kody = [], korekta = [];
+    for (const k of wszystkie) {
+      const p = ipomKodPodstawowy(k);
+      if (!p) kody.push(k);
+      else if (wszystkie.indexOf(p) < 0) korekta.push(k + ' → ' + p);
+    }
+    return { kody, korekta };
   }
 
   function ipomUstaw(w, skad) {
@@ -1763,15 +1779,17 @@
     const w = ipomWynik;
     // Brak IPOM-ów: etykieta tylko jako sugestia (kody ICD w rozpoznaniach).
     // Zielona też podaje kody w dymku (prośba użytkownika 30.11.2026).
-    const kody = td && w && (!w.ile || w.zielona) ? ipomKodySugestii() : null;
-    const kodySug = w && !w.ile ? kody : null;
+    const { kody, korekta } = td && w && (!w.ile || w.zielona) ? ipomKodySugestii() : { kody: [], korekta: [] };
+    const biala = !!w && !w.ile;
     // Czerwona: obok drobnym drukiem data następnego IPOM, bez najeżdżania (prośba 07.12).
-    const nastepny = td && w && w.ile && !w.zielona && w.nastepny ? 'następny ' + w.nastepny : '';
+    // Biała/zielona bez żadnego kodu wprost z listy: w tym samym miejscu, co poprawić.
+    const nastepny = td && w && w.ile && !w.zielona && w.nastepny ? 'następny ' + w.nastepny
+      : !kody.length && korekta.length ? 'zmień kod ' + korekta.slice(0, 2).join(', ') + (korekta.length > 2 ? '…' : '') : '';
     let el2 = document.getElementById(IPOM_NASTEPNY_ID);
     if (!nastepny) {
       el2?.remove();
     }
-    if (!td || !w || (!w.ile && !kodySug.length)) {
+    if (!td || !w || (biala && !kody.length && !korekta.length)) {
       el?.remove();
       ipomTryb = '';
       return;
@@ -1805,12 +1823,14 @@
       }
       if (el2.textContent !== nastepny) el2.textContent = nastepny;
     }
-    const tytul = kodySug
-      ? 'Warto rozważyć IPOM: pacjent nie ma jeszcze IPOM, a w rozpoznaniach (wizyta i historia) jest ' + kodySug.join(', ')
+    const popraw = korekta.length ? '\nDo IPOM potrzebny kod podstawowy — zmień: ' + korekta.join(', ') : '';
+    const tytul = biala
+      ? 'Warto rozważyć IPOM: pacjent nie ma jeszcze IPOM, a w rozpoznaniach (wizyta i historia) jest ' +
+        (kody.length ? kody.join(', ') : 'kod do korekty') + popraw
       : w.zielona
       ? 'Można wystawić nowy IPOM: nowy rok kalendarzowy (ostatni utworzony ' + w.ostatni + ipomZmianaOpis(w) + ')' +
         (kody.length ? '\nW rozpoznaniach (wizyta i historia): ' + kody.join(', ')
-          : '\nW rozpoznaniach (wizyta i historia) brak kodów z listy IPOM')
+          : '\nW rozpoznaniach (wizyta i historia) brak kodów z listy IPOM') + popraw
       : 'IPOM w ' + w.ostRok + ' już był (ostatni utworzony ' + w.ostatni + ipomZmianaOpis(w) + ')' +
         '\nNastępny IPOM możliwy od ' + w.nastepny;
     // Porównanie z własną kopią, nie z el.title: dymek jQuery UI Serum na czas
@@ -1823,11 +1843,12 @@
       // wpisujemy dopełnienia: na ekranie wychodzi czerwony #c62828 / zielony #2e7d32.
       // Biała na ekranie = czarne tło i biały tekst w kodzie (inwersja), miganie
       // samym CSS (opacity, bez JS w tickach).
-      el.style.background = kodySug ? '#000' : w.zielona ? '#d182cd' : '#39d7d7';
-      el.style.color = kodySug ? '#fff' : '#000';
-      el.style.animation = kodySug ? 'serum-ui-ipom-miganie 2.6s ease-in-out infinite' : '';
-      const tryb = kodySug ? 'biała (' + kodySug.join(', ') + ')'
-        : w.zielona ? 'zielona (' + (kody.join(', ') || 'bez kodów') + ')' : 'czerwona (następny od ' + w.nastepny + ')';
+      el.style.background = biala ? '#000' : w.zielona ? '#d182cd' : '#39d7d7';
+      el.style.color = biala ? '#fff' : '#000';
+      el.style.animation = biala ? 'serum-ui-ipom-miganie 2.6s ease-in-out infinite' : '';
+      const opisKodow = (kody.join(', ') || 'bez kodów') + (korekta.length ? '; do korekty: ' + korekta.join(', ') : '');
+      const tryb = biala ? 'biała (' + opisKodow + ')'
+        : w.zielona ? 'zielona (' + opisKodow + ')' : 'czerwona (następny od ' + w.nastepny + ')';
       if (tryb !== ipomTryb) {
         ipomTryb = tryb;
         dbg('modIpomEtykieta: etykieta ' + tryb);
@@ -2105,7 +2126,15 @@
         lista = l;
         var dodane = wiersze.length - przed;
         var juz = l.length - dodane;
-        var pominiete = poza.length ? ', pominięto ' + poza.length + ' spoza ścieżek IPOM (' + poza.join(', ') + ')' : '';
+        // Rozszerzenia kodów z listy: podpowiedź korekty (jak ipomKodPodstawowy), bez wstawiania.
+        var naKarcie = obecne(form);
+        var popraw = [];
+        for (var z = 0; z < poza.length; z++) {
+          var pk = /^[A-Z]\d\d\.\d/.test(poza[z].toUpperCase()) ? poza[z].slice(0, 3).toUpperCase() : '';
+          if (pk && sciezki[pk] === 1 && !naKarcie[pk]) popraw.push(poza[z] + ' → ' + pk);
+        }
+        var pominiete = (poza.length ? ', pominięto ' + poza.length + ' spoza ścieżek IPOM (' + poza.join(', ') + ')' : '') +
+          (popraw.length ? '; do IPOM zmień na kod podstawowy: ' + popraw.join(', ') : '');
         zglos((dodane || poza.length ? 'O|' : 'I|') + (dodane
           ? 'wstawiono ' + dodane + ' z wywiadu ogólnego' + (juz ? ', ' + juz + ' już na karcie' : '')
           : l.length
