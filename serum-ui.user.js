@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.199.0
+// @version      3.200.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Wklej ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, ponowne logowanie po błędzie 404 serwera przy logowaniu (odliczanie, najwyżej 3 próby), sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.199.0';
+  const SCRIPT_VERSION = '3.200.0';
 
   // =====================================================================
   // MODUŁ: „Sesja wygasła - rozpocznij od nowa” (/serum-web/no-session)
@@ -1413,7 +1413,7 @@
   //  - Serum wczytuje ją dopiero po kliknięciu zakładki IPOM, więc przy
   //    otwarciu wizyty pobieramy ją sami w tle (ipomStronie, ~5 KB, ~170 ms).
   // O roku decyduje „Data utworzenia” (decyzja użytkownika 05.11.2026).
-  // Zielona: nowy rok kalendarzowy i ≥10 mies. od ostatniego IPOM-u. Czerwona: reszta.
+  // Zielona: ostatni IPOM z wcześniejszego roku kalendarzowego. Czerwona: był już w tym roku.
   // Brak IPOM-ów — brak etykiety.
 
   // Kod strony: zapytanie Serum (uf_promise, bez przesłony) tak jak w
@@ -1477,8 +1477,7 @@
     }
     if (kol < 0) return 'brak kolumny „Data utworzenia”';
     // „Tworzący” (autor) i „Personel” — dla porady kompleksowej (modIpomPorada).
-    // „Data modyfikacji” — tylko do dymku; od 3.188 10 mies. liczone od
-    // wystawienia („Data utworzenia”), nie od modyfikacji (prośba 16.12).
+    // „Data modyfikacji” — tylko do dymku i logu; liczy się wystawienie.
     let kolT = -1, kolP = -1, kolM = -1;
     for (let i = 0; i < naglowek.cells.length; i++) {
       const t = normLabel(naglowek.cells[i].textContent);
@@ -1489,9 +1488,9 @@
     const teraz = new Date();
     const rok = String(teraz.getFullYear());
     const dzis = String(teraz.getDate()).padStart(2, '0') + '-' + String(teraz.getMonth() + 1).padStart(2, '0') + '-' + rok;
-    const wynik = { ile: 0, wRoku: 0, rok, ostatni: '', ostRok: 0, ostMies: 0, ostDzien: 0, zielona: false,
+    const wynik = { ile: 0, wRoku: 0, rok, ostatni: '', ostRok: 0, zielona: false,
       dzis: [], bezTworzacego: kolT < 0,
-      zmiana: '', zmRok: 0, zmMies: 0, zmDzien: 0, bezModyfikacji: kolM < 0 };
+      zmiana: '', bezModyfikacji: kolM < 0 };
     let ostatniRmd = '', zmianaRmd = '';
     for (const tr of tabela.rows) {
       if (tr === naglowek) continue;
@@ -1508,7 +1507,7 @@
       const rmd = m[3] + m[2] + m[1];
       if (rmd > ostatniRmd) {
         ostatniRmd = rmd; wynik.ostatni = m[1] + '-' + m[2] + '-' + m[3];
-        wynik.ostRok = +m[3]; wynik.ostMies = +m[2]; wynik.ostDzien = +m[1];
+        wynik.ostRok = +m[3];
       }
       // Ostatnia zmiana: najpóźniejsza z dat utworzenia i modyfikacji
       // wszystkich IPOM-ów (pusta modyfikacja = tylko utworzenie).
@@ -1517,30 +1516,15 @@
         const r = d[3] + d[2] + d[1];
         if (r > zmianaRmd) {
           zmianaRmd = r; wynik.zmiana = d[1] + '-' + d[2] + '-' + d[3];
-          wynik.zmRok = +d[3]; wynik.zmMies = +d[2]; wynik.zmDzien = +d[1];
         }
       }
     }
-    // Zielona (czas na nowy IPOM): nowy rok kalendarzowy względem ostatniego
-    // wystawienia IPOM-u ORAZ upłynęło co najmniej 10 miesięcy od tego
-    // wystawienia („Data utworzenia”; 3.148–3.187 liczyło też modyfikację).
+    // Zielona (czas na nowy IPOM): ostatnie wystawienie („Data utworzenia”)
+    // z wcześniejszego roku kalendarzowego. Kolejny IPOM możliwy od 1 stycznia
+    // następnego roku (3.200, prośba 22.12; wcześniej dodatkowo ≥10 mies.).
     if (wynik.ile) {
-      const dz = new Date();
-      const mies = (dz.getFullYear() - wynik.ostRok) * 12 + (dz.getMonth() + 1 - wynik.ostMies) -
-        (dz.getDate() < wynik.ostDzien ? 1 : 0);
-      wynik.zielona = wynik.ostRok < dz.getFullYear() && mies >= 10;
-      // Najwcześniejsza data kolejnego IPOM-u (do dymku czerwonej, prośba
-      // 04.12): później z 1 stycznia roku po ostatnim utworzeniu i dnia,
-      // w którym mija 10 mies. od ostatniego wystawienia — tą samą miarą co wyżej
-      // (gdy takiego dnia w miesiącu nie ma, np. 30.04 + 10 mies. → 1.03).
-      let r10 = wynik.ostRok, m10 = wynik.ostMies + 10;
-      if (m10 > 12) { m10 -= 12; r10++; }
-      let n = new Date(r10, m10 - 1, wynik.ostDzien);
-      if (n.getMonth() !== m10 - 1) n = new Date(r10, m10, 1); // brak takiego dnia
-      const st = new Date(wynik.ostRok + 1, 0, 1);
-      if (st > n) n = st;
-      wynik.nastepny = String(n.getDate()).padStart(2, '0') + '-' + String(n.getMonth() + 1).padStart(2, '0') + '-' + n.getFullYear();
-      wynik.nastepnyPowod = st >= n ? 'nowy rok' : '10 mies. od ' + wynik.ostatni;
+      wynik.zielona = wynik.ostRok < teraz.getFullYear();
+      wynik.nastepny = '01-01-' + (wynik.ostRok + 1);
     }
     return wynik;
   }
@@ -1676,12 +1660,24 @@
   // przewlekłe: Data|Kod|Opis), więc szukamy jej po nagłówku. Komórka kodu to
   // sam kod, np. „E11”, „Z76.0”.
   // Biała etykieta: pacjent bez żadnego IPOM-u i choć jeden kod z listy poniżej.
-  // Kody z listy użytkownika; I11.0, I11.9, R73.0 itd. obejmują pozycje bez
-  // kropki (E10 = E10.x), a E89.0 i I20.1/8/9 tylko dokładnie te podkody.
+  // Lista z tabeli „Badania diagnostyczne w budżecie powierzonym” (22.12.2026).
+  // Kod musi być na niej DOKŁADNIE: E04 tak, E04.1 i E04.2 nie. „E10.*” = kod
+  // z dowolnym rozszerzeniem — tylko cukrzyca, bo pod kolumną Diabetologia jest
+  // dopisek „Dopuszczalne jest sprawozdawanie poszczególnych rozpoznań z grupy E
+  // z rozszerzeniami większymi niż 3-znakowe”.
   const IPOM_ICD = new Set([
-    'E01', 'E02', 'E03', 'E04', 'E05', 'E06', 'E89.0', 'E10', 'E11', 'E13', 'E14',
-    'R73', 'J41', 'J42', 'J43', 'J44', 'J45', 'N18',
-    'I10', 'I11', 'I12', 'I13', 'I15', 'I20.1', 'I20.8', 'I20.9', 'I25', 'I48', 'I50',
+    // kardiologia
+    'I10', 'I11', 'I11.0', 'I11.9', 'I12', 'I12.0', 'I12.9',
+    'I13', 'I13.0', 'I13.1', 'I13.2', 'I13.9', 'I15', 'I20.1', 'I20.8', 'I20.9',
+    'I25', 'I48', 'I50', 'I50.0', 'I50.1', 'I50.9',
+    // pulmonologia
+    'J41', 'J42', 'J43', 'J44', 'J45',
+    // endokrynologia
+    'E01', 'E02', 'E03', 'E04', 'E05', 'E06', 'E89.0',
+    // diabetologia
+    'E10', 'E10.*', 'E11', 'E11.*', 'E13', 'E13.*', 'E14', 'E14.*', 'R73', 'R73.0',
+    // nefrologia
+    'N18',
   ]);
   const IPOM_SEKCJE_ICD = ['dm_sekcja_pole_rozpoznania', 'dm_sekcja_pole_choroby'];
   // tabela → { n, pierwszy, ostatni, kody } — przeliczamy tylko, gdy Serum
@@ -1689,7 +1685,7 @@
   const ipomIcdCache = new WeakMap();
 
   function ipomKodWskazany(kod) {
-    return IPOM_ICD.has(kod) || IPOM_ICD.has(kod.split('.')[0]) || IPOM_ICD.has(kod.slice(0, 5));
+    return IPOM_ICD.has(kod) || (kod.indexOf('.') > 0 && IPOM_ICD.has(kod.split('.')[0] + '.*'));
   }
 
   function ipomKodyZTabeli(tabela) {
@@ -1813,14 +1809,11 @@
     const tytul = kodySug
       ? 'Warto rozważyć IPOM: pacjent nie ma jeszcze IPOM, a w rozpoznaniach (wizyta i historia) jest ' + kodySug.join(', ')
       : w.zielona
-      ? 'Można wystawić nowy IPOM: nowy rok i minęło ≥10 mies. (ostatni utworzony ' + w.ostatni + ipomZmianaOpis(w) + ')' +
+      ? 'Można wystawić nowy IPOM: nowy rok kalendarzowy (ostatni utworzony ' + w.ostatni + ipomZmianaOpis(w) + ')' +
         (kody.length ? '\nW rozpoznaniach (wizyta i historia): ' + kody.join(', ')
           : '\nW rozpoznaniach (wizyta i historia) brak kodów z listy IPOM')
-      : (w.wRoku
-        ? 'IPOM w ' + w.rok + ' już był (ostatni utworzony ' + w.ostatni + ipomZmianaOpis(w) + ')'
-        : 'Jeszcze nie minęło 10 mies. od wystawienia ostatniego IPOM (utworzony ' + w.ostatni + ipomZmianaOpis(w) + ')') +
-        // Nawiasy: druga linia dla OBU wariantów czerwonej (3.178 — wcześniej tylko „nie minęło”).
-        '\nNastępny IPOM możliwy od ' + w.nastepny + ' (' + w.nastepnyPowod + ')';
+      : 'IPOM w ' + w.ostRok + ' już był (ostatni utworzony ' + w.ostatni + ipomZmianaOpis(w) + ')' +
+        '\nNastępny IPOM możliwy od ' + w.nastepny;
     // Porównanie z własną kopią, nie z el.title: dymek jQuery UI Serum na czas
     // najechania czyści title (żeby nie było natywnego), a jego wstawienie
     // budzi tick — przywrócenie title dawało drugi, natywny dymek po ~1 s.
@@ -2022,7 +2015,7 @@
     var sciezki = {};
     for (var j = 0; j < kodyIpom.length; j++) sciezki[kodyIpom[j]] = 1;
     var wSciezce = function (kod) {
-      return sciezki[kod] === 1 || sciezki[kod.split('.')[0]] === 1 || sciezki[kod.slice(0, 5)] === 1;
+      return sciezki[kod] === 1 || (kod.indexOf('.') > 0 && sciezki[kod.split('.')[0] + '.*'] === 1);
     };
     var zglos = function (tekst) {
       try { document.dispatchEvent(new CustomEvent('serum-ipom-wywiad', { detail: tekst })); } catch (e) {}
