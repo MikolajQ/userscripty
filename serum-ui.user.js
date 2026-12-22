@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.200.0
+// @version      3.201.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Wklej ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, ponowne logowanie po błędzie 404 serwera przy logowaniu (odliczanie, najwyżej 3 próby), sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.200.0';
+  const SCRIPT_VERSION = '3.201.0';
 
   // =====================================================================
   // MODUŁ: „Sesja wygasła - rozpocznij od nowa” (/serum-web/no-session)
@@ -1661,10 +1661,9 @@
   // sam kod, np. „E11”, „Z76.0”.
   // Biała etykieta: pacjent bez żadnego IPOM-u i choć jeden kod z listy poniżej.
   // Lista z tabeli „Badania diagnostyczne w budżecie powierzonym” (22.12.2026).
-  // Kod musi być na niej DOKŁADNIE: E04 tak, E04.1 i E04.2 nie. „E10.*” = kod
-  // z dowolnym rozszerzeniem — tylko cukrzyca, bo pod kolumną Diabetologia jest
-  // dopisek „Dopuszczalne jest sprawozdawanie poszczególnych rozpoznań z grupy E
-  // z rozszerzeniami większymi niż 3-znakowe”.
+  // Kod musi być na niej DOKŁADNIE: E04 tak, E04.1 i E04.2 nie. Cukrzyca też
+  // bez rozszerzeń (E11 tak, E11.9 nie) — decyzja użytkownika 22.12, mimo dopisku
+  // o rozszerzeniach z grupy E pod kolumną Diabetologia.
   const IPOM_ICD = new Set([
     // kardiologia
     'I10', 'I11', 'I11.0', 'I11.9', 'I12', 'I12.0', 'I12.9',
@@ -1675,7 +1674,7 @@
     // endokrynologia
     'E01', 'E02', 'E03', 'E04', 'E05', 'E06', 'E89.0',
     // diabetologia
-    'E10', 'E10.*', 'E11', 'E11.*', 'E13', 'E13.*', 'E14', 'E14.*', 'R73', 'R73.0',
+    'E10', 'E11', 'E13', 'E14', 'R73', 'R73.0',
     // nefrologia
     'N18',
   ]);
@@ -1685,7 +1684,7 @@
   const ipomIcdCache = new WeakMap();
 
   function ipomKodWskazany(kod) {
-    return IPOM_ICD.has(kod) || (kod.indexOf('.') > 0 && IPOM_ICD.has(kod.split('.')[0] + '.*'));
+    return IPOM_ICD.has(kod);
   }
 
   function ipomKodyZTabeli(tabela) {
@@ -2015,7 +2014,7 @@
     var sciezki = {};
     for (var j = 0; j < kodyIpom.length; j++) sciezki[kodyIpom[j]] = 1;
     var wSciezce = function (kod) {
-      return sciezki[kod] === 1 || (kod.indexOf('.') > 0 && sciezki[kod.split('.')[0] + '.*'] === 1);
+      return sciezki[kod] === 1;
     };
     var zglos = function (tekst) {
       try { document.dispatchEvent(new CustomEvent('serum-ipom-wywiad', { detail: tekst })); } catch (e) {}
