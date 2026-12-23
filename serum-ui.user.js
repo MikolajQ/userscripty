@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.203.1
+// @version      3.204.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Wklej ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, ponowne logowanie po błędzie 404 serwera przy logowaniu (odliczanie, najwyżej 3 próby), sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.203.1';
+  const SCRIPT_VERSION = '3.204.0';
 
   // =====================================================================
   // MODUŁ: „Sesja wygasła - rozpocznij od nowa” (/serum-web/no-session)
@@ -1929,6 +1929,75 @@
     if (ipomKlucz) ipomPobierz = true;
     scheduleUiSoon();
   });
+
+  // --- IPOM: po „Zapisz i podpisz” otwórz Antropometrię, gdy brak dzisiejszych pomiarów ---
+  // Po udanym podpisie (Serum jest już na DANYCH WIZYTY) pytamy o tę samą listę,
+  // którą rysuje f_ant_rysuj_tabela_pomiary_data („Pomiary wg daty”, kolumna
+  // „Data pomiaru” dd-mm-rrrr; struktura/pomiary.md). Nie ma wiersza z dzisiejszą
+  // datą → f_otworz_antropometria(), czyli to samo co przycisk a#antropo.
+  // Nieznana odpowiedź lub błąd też otwiera okno: zbędne łatwo zamknąć.
+  function pomiaryListaStronie() {
+    if (window.__serumUiPomiaryLista) return;
+    window.__serumUiPomiaryLista = function (idpacjenta) {
+      if (typeof window.uf_promise !== 'function') return 'brak uf_promise';
+      var zglos = function (ok, tekst) {
+        try {
+          document.dispatchEvent(new CustomEvent('serum-pomiary-lista', { detail: idpacjenta + '\t' + ok + '\t' + tekst }));
+        } catch (e) {}
+      };
+      window.uf_promise('ap_gabinet_pp_antropometria.pomiary_wg_daty_lista', 'p=DEF2]]2[[26]]' + idpacjenta)
+        .then(function (rTxt) { zglos(1, String(rTxt)); }, function (e) { zglos(0, String(e)); });
+      return 'OK';
+    };
+    window.__serumUiOtworzAntropometrie = function () {
+      if (typeof window.f_otworz_antropometria !== 'function') return 'brak f_otworz_antropometria';
+      Promise.resolve(window.f_otworz_antropometria()).catch(function () {});
+      return 'OK';
+    };
+  }
+
+  wstrzyknijDoStrony(pomiaryListaStronie);
+
+  let antropoCzeka = ''; // id pacjenta, dla którego czekamy na listę pomiarów
+
+  const idPacjentaWizyty = () => document.getElementById('wiz_e_pacjent_w')?.value.trim() || '';
+
+  document.addEventListener('serum-ipom-podpisany', (e) => {
+    if (!String(e.detail || '').startsWith('DANE WIZYTY')) return; // Serum nie przełączyło zakładki
+    const id = idPacjentaWizyty();
+    if (!/^\d+$/.test(id)) { dbg('IPOM → Antropometria: brak id pacjenta'); return; }
+    const uw = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+    antropoCzeka = id;
+    let wynik;
+    try { wynik = uw.__serumUiPomiaryLista(id); } catch (err) { wynik = 'wyjątek: ' + err; }
+    if (wynik !== 'OK') { antropoCzeka = ''; dbg('IPOM → Antropometria: ' + wynik); }
+  });
+
+  document.addEventListener('serum-pomiary-lista', (e) => {
+    const [id, ok, ...reszta] = String(e.detail || '').split('\t');
+    if (!antropoCzeka || id !== antropoCzeka) return;
+    antropoCzeka = '';
+    const d = new Date();
+    const dzis = String(d.getDate()).padStart(2, '0') + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + d.getFullYear();
+    const dok = new DOMParser().parseFromString('<table>' + reszta.join('\t') + '</table>', 'text/html');
+    const saDzis = ok === '1' && [...dok.querySelectorAll('td')].some((td) => td.textContent.trim().split(' ')[0] === dzis);
+    if (saDzis) { dbg('IPOM → Antropometria: są pomiary z dziś — nie otwieram'); return; }
+    const znana = ok === '1' && [...dok.querySelectorAll('th')].some((th) => th.textContent.trim() === 'Data pomiaru');
+    otworzAntropometrie(id, znana ? 'brak pomiarów z dziś' : 'NIEZNANA odpowiedź listy pomiarów', Date.now() + 15000);
+  });
+
+  function otworzAntropometrie(id, powod, doKiedy) {
+    // Automat produktów dodatkowych zamyka po sobie NAJWYŻSZE okno Serum —
+    // otwarta w trakcie Antropometria zniknęłaby zamiast słownika.
+    if (procDodBiegnie && Date.now() < doKiedy) { setTimeout(() => otworzAntropometrie(id, powod, doKiedy), 100); return; }
+    if (idPacjentaWizyty() !== id) { dbg('IPOM → Antropometria: inny pacjent w wizycie — nie otwieram'); return; }
+    const sekcja = document.getElementById('div_ant_sekcja_pomiary');
+    if (sekcja && isOverlayElementVisible(sekcja)) { dbg('IPOM → Antropometria: okno już otwarte'); return; }
+    const uw = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+    let wynik;
+    try { wynik = uw.__serumUiOtworzAntropometrie(); } catch (err) { wynik = 'wyjątek: ' + err; }
+    dbg('IPOM → Antropometria: ' + powod + ' — ' + (wynik === 'OK' ? 'otwieram' : wynik));
+  }
 
   // --- IPOM: karta — stratyfikacja „stabilny” i wizyta kontrolna ---
   // Z ipomjs.js i zrzutu karty (05.11.2026):
