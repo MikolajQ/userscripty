@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Kopiowanie wyników badań → Serum (BADANIE PRZEDMIOTOWE)
 // @namespace    local.lab-to-serum
-// @version      0.7.1
+// @version      0.7.2
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/lab-to-serum.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/lab-to-serum.user.js
 // @description  Automatycznie kopiuje wyniki badań z Multilabu do schowka — pod dowolnym adresem (Multilab rozpoznawany po stronie, nie po domenie)
@@ -165,6 +165,8 @@
         { names: ['kwas foliowy', 'folian'], below: 15 },
         { names: ['homocysteina'], above: 7.5 },
         { names: ['Witamina D3 Tot (25-OH)'], below: 50 },
+        // DHEAS w ug/dl: poniżej 100 oznaczamy mimo normy laboratorium (23.12.2026).
+        { names: ['DHEAS', 'siarczan DHEA'], below: 100 },
         { names: ['TSH'], above: 3 },
         {
           names: ['FT4', 'fT4', 'FT-4', 'Free T4', 'tyroksyna wolna', 'T4 wolna'],
