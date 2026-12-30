@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         iPKO - podpowiedź loginu
 // @namespace    http://tampermonkey.net/
-// @version      1.0.0
+// @version      1.0.1
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/ipko-podpowiedz-login.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/ipko-podpowiedz-login.user.js
 // @description  Logowanie do iPKO: w polu „numer klienta lub login” podpowiada zapamiętane loginy. Login wpisany ręcznie zostaje zapamiętany po kliknięciu „Dalej”. Hasła nie zapamiętuje.
@@ -68,6 +68,9 @@
   // zignorowałby zdarzenie input i przywrócił puste pole.
   function ustawWartosc(input, wartosc) {
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    // Pole ma fokus od razu po otwarciu strony, ale iPKO kasuje wszystko, co
+    // do niego trafi przed pierwszym zdarzeniem click — stąd click najpierw.
+    input.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     setter.call(input, wartosc);
     input.dispatchEvent(new Event('input', { bubbles: true }));
   }
