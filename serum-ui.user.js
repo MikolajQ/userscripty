@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.206.0
+// @version      3.207.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
-// @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Wklej ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, ponowne logowanie po błędzie 404 serwera przy logowaniu (odliczanie, najwyżej 3 próby), sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
+// @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Wklej ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, przyciski własnych szablonów obok „Szablony”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, ponowne logowanie po błędzie 404 serwera przy logowaniu (odliczanie, najwyżej 3 próby), sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
 // @match        https://*.serum.com.pl/*
 // @grant        GM_registerMenuCommand
 // @grant        GM_getValue
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.206.0';
+  const SCRIPT_VERSION = '3.207.0';
 
   // =====================================================================
   // MODUŁ: „Sesja wygasła - rozpocznij od nowa” (/serum-web/no-session)
@@ -514,6 +514,7 @@
     'serum-ui-ipom-nastepny',
     'serum-ui-sms-kody',
     'serum-ui-talia-szacunek',
+    'serum-ui-ipom-szablony',
   ]);
 
   // Mutacje, które NIGDY nie interesują żadnego modułu — czysty szum.
@@ -2514,9 +2515,151 @@
     return false;
   }
 
+  // --- IPOM: przyciski własnych szablonów obok „Szablony” (3.207) ---
+  // Dane: ipomjs.js 05.11, ipom-esc-diag 19.11, ipom-szablony-diag 08.12.2026 (struktura/ipom.md):
+  //  - „Szablony” (button.x-templateIPOM, ostatni z przycisków karty) → ser.openPopupAjax(ctx +
+  //    "/ipom/mainTemplateIPOM?institutionId=" + #basicInformationInstitutionId, null, "templateIPOM");
+  //    odpowiedź = gotowy HTML okna: table.list z kolumnami „Nazwa szablonu” i „Personel”,
+  //    „Wstaw” = onclick="ser.ipom.templateAddIPOM(id)" (działa też bez otwartego okna);
+  //  - „Usun” otwiera okno od nowa, zapis szablonu to POST /ipom/saveTemplateIPOM.
+  // Własny = kolumna „Personel” to osoba prowadząca wizytę (personelWizyty). Przyciski od razu
+  // z ostatniej listy, a w tle to samo żądanie; lista odświeża się też z okna szablonów
+  // (także po „Usun”) i po zapisaniu szablonu.
+  const IPOM_SZABLONY_ID = 'serum-ui-ipom-szablony';
+  let ipomSzablony = null;     // [{ nazwa, personel, wstaw }] — wszyscy autorzy, kolejność Serum
+  let ipomSzablonyForm = null; // karta, na której mają być przyciski
+  let ipomSzablonyOkno = null; // ostatnio przeczytane #templateIPOM
+
+  function ipomSzablonyStronie() {
+    if (window.__serumUiIpomSzablony) return;
+    var zglos = function (typ, tekst) {
+      try { document.dispatchEvent(new CustomEvent(typ, { detail: tekst })); } catch (e) {}
+    };
+    var pobierz = function () {
+      var ser = window.ser;
+      var idinst = (document.getElementById('basicInformationInstitutionId') || {}).value;
+      if (!ser || !ser.ajax || typeof ser.ajax.getHtml !== 'function' || typeof ser.contextPath !== 'function') return 'brak ser.ajax.getHtml';
+      if (!idinst) return 'brak institutionId karty';
+      var zaslona = document.getElementsByClassName('curtain').length;
+      ser.ajax.getHtml(ser.contextPath() + '/ipom/mainTemplateIPOM?institutionId=' + idinst, null, function (result) {
+        if (typeof result === 'string') zglos('serum-ipom-szablony', result);
+        else zglos('serum-ipom-szablony-log', 'nieoczekiwana odpowiedź (' + typeof result + ')');
+      });
+      // Bez zasłony nad kartą, jak przy wywiadzie ogólnym; cudzej nie ruszamy.
+      if (!zaslona) { try { ser.curtainOff(); } catch (e) {} }
+      return 'OK';
+    };
+    window.__serumUiIpomSzablony = function () {
+      var $Q = window.$Q;
+      if (typeof $Q === 'function') {
+        $Q(document).off('ajaxSuccess.serumUiSzablony').on('ajaxSuccess.serumUiSzablony', function (e, xhr, ust) {
+          if (!ust || String(ust.url).indexOf('/ipom/saveTemplateIPOM') < 0) return;
+          zglos('serum-ipom-szablony-log', 'zapisano szablon — odświeżam: ' + pobierz());
+        });
+      }
+      return pobierz();
+    };
+  }
+
+  wstrzyknijDoStrony(ipomSzablonyStronie);
+
+  // Lista z tabeli okna szablonów; null = to nie ta tabela.
+  function ipomSzablonyCzytaj(korzen) {
+    const tab = korzen.querySelector('table.list');
+    const nagl = tab?.tHead?.rows[0];
+    if (!nagl) return null;
+    let kolN = -1, kolP = -1;
+    for (let i = 0; i < nagl.cells.length; i++) {
+      const t = normLabel(nagl.cells[i].textContent);
+      if (t === 'Nazwa szablonu') kolN = i;
+      else if (t === 'Personel') kolP = i;
+    }
+    if (kolN < 0 || kolP < 0) return null;
+    const lista = [];
+    for (const tr of tab.querySelectorAll('tbody > tr')) {
+      const wstaw = tr.querySelector('button[onclick^="ser.ipom.templateAddIPOM("]')?.getAttribute('onclick') || '';
+      const id = /^ser\.ipom\.templateAddIPOM\((\d+)\);?$/.exec(wstaw.trim())?.[1];
+      if (id) lista.push({ id, nazwa: normLabel(tr.cells[kolN]?.textContent), personel: normLabel(tr.cells[kolP]?.textContent) });
+    }
+    return lista;
+  }
+
+  function ipomSzablonyRysuj(skad) {
+    if (!ipomSzablony || !ipomSzablonyForm?.isConnected) return;
+    const przycisk = document.querySelector('button.x-templateIPOM');
+    if (!przycisk) { dbg('modIpomSzablony: brak przycisku „Szablony”'); return; }
+    const personel = personelWizyty();
+    const slowa = new Set(slowaNazwiska(personel || ''));
+    const moje = ipomSzablony.filter((s) => {
+      const sl = slowaNazwiska(s.personel);
+      return sl.length >= 2 && sl.every((x) => slowa.has(x));
+    });
+    const klucz = JSON.stringify(moje.map((s) => [s.id, s.nazwa]));
+    const stary = document.getElementById(IPOM_SZABLONY_ID);
+    if (stary && stary.dataset.klucz === klucz && stary.previousElementSibling === przycisk) return;
+    stary?.remove();
+    if (moje.length) {
+      const span = document.createElement('span');
+      span.id = IPOM_SZABLONY_ID;
+      span.dataset.klucz = klucz;
+      span.style.marginLeft = '24px';
+      for (const s of moje) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'button';
+        b.style.marginRight = '3px';
+        b.textContent = s.nazwa || '(bez nazwy)';
+        b.title = 'Wstaw szablon „' + s.nazwa + '”';
+        // W kontekście strony, jak „Wstaw” w oknie; drugi klik dwukliku nie wstawia ponownie.
+        b.setAttribute('onclick', 'if (event.detail < 2) ser.ipom.templateAddIPOM(' + s.id + ')');
+        span.appendChild(b);
+      }
+      przycisk.after(span);
+    }
+    dbg('modIpomSzablony: ' + skad + ' — własnych ' + moje.length + ' z ' + ipomSzablony.length +
+      (personel ? '' : ', BRAK pola „Personel” w nagłówku wizyty'));
+  }
+
+  document.addEventListener('serum-ipom-szablony', (e) => {
+    const t = document.createElement('template');
+    t.innerHTML = String(e.detail || '');
+    const lista = ipomSzablonyCzytaj(t.content);
+    if (!lista) { dbg('modIpomSzablony: w odpowiedzi brak tabeli szablonów'); return; }
+    ipomSzablony = lista;
+    ipomSzablonyRysuj('pobrane w tle');
+  });
+  document.addEventListener('serum-ipom-szablony-log', (e) => dbg('modIpomSzablony: ' + String(e.detail || '')));
+  document.addEventListener('click', (e) => {
+    const b = e.target instanceof Element ? e.target.closest('#' + IPOM_SZABLONY_ID + ' button') : null;
+    if (b) dbg('modIpomSzablony: klik „' + b.textContent + '”');
+  }, true);
+
+  // Okno szablonów otwarte przez użytkownika albo ponownie po „Usun”.
+  function ipomSzablonyZOkna() {
+    const okno = document.getElementById('templateIPOM');
+    if (!okno || okno === ipomSzablonyOkno) return;
+    const lista = ipomSzablonyCzytaj(okno);
+    if (!lista) return;
+    ipomSzablonyOkno = okno;
+    ipomSzablony = lista;
+    ipomSzablonyRysuj('z okna szablonów');
+  }
+
+  function ipomSzablonyStart(form) {
+    ipomSzablonyForm = form;
+    ipomSzablonyRysuj('z pamięci');
+    const uw = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+    let w;
+    try { w = typeof uw.__serumUiIpomSzablony === 'function' ? uw.__serumUiIpomSzablony() : 'brak kodu strony'; }
+    catch (e) { w = 'wyjątek: ' + (e?.message || e); }
+    if (w !== 'OK') dbg('modIpomSzablony: NIEAKTYWNE — ' + w);
+  }
+
   function modIpomKarta() {
     const form = document.getElementById('formIPOM');
-    if (!form || ipomKartyObsluzone.has(form)) return;
+    if (!form) return;
+    if (form === ipomSzablonyForm) ipomSzablonyZOkna();
+    if (ipomKartyObsluzone.has(form)) return;
     const strat = document.getElementById('dataBasicIPOMidSatisfaction');
     const plus = form.querySelector('button.x-ipomControlVisit');
     if (!strat || !plus) return;
@@ -2554,6 +2697,7 @@
       }
       zrobione.push(wywiad === 'OK' ? 'wywiad ogólny pobierany w tle' : 'wywiad ogólny NIEAKTYWNY — ' + wywiad);
     }
+    ipomSzablonyStart(form);
     if (!idIpom && pole('basicInformationNewIPOM') === 'N') {
       zrobione.unshift('kopia (Serum wypełnia ją z kopiowanego IPOM-u) — bez stratyfikacji i wizyty');
       dbg('modIpomKarta: ' + zrobione.join(', '));
