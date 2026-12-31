@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.205.0
+// @version      3.206.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Wklej ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, ponowne logowanie po błędzie 404 serwera przy logowaniu (odliczanie, najwyżej 3 próby), sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.205.0';
+  const SCRIPT_VERSION = '3.206.0';
 
   // =====================================================================
   // MODUŁ: „Sesja wygasła - rozpocznij od nowa” (/serum-web/no-session)
@@ -2023,6 +2023,11 @@
   //  - wizyty kontrolne: „+” → ser.ipom.createNewRowControlVisit, 3 = „Po wykonaniu
   //    zleconych badań”;
   //  - szablon i Kopiuj idą przez create…Template z własnym terminem — bez zmian.
+  // Podwójna wizyta kontrolna (3.206): templateControlVisitIPOM (szablon i Kopiuj) wiersze
+  // obecne na karcie tylko ukrywa ze stanem D, a zapis szablonu wysyła cały formularz
+  // (serialize), więc ukryta automatyczna wizyta może trafić do szablonu obok właściwej.
+  // Dlatego zastąpione wiersze, których nie ma jeszcze w bazie, są usuwane z formularza,
+  // a identyczne wizyty w danych szablonu/kopii wstawiane raz. Zapisane wiersze zostają (D).
   // ser.ipom to nowa instancja przy każdym wczytaniu karty (ipomjs.js ładowany
   // synchronicznie z HTML-em karty), metody to jej własne pola, a wywołania
   // szukają ich na instancji w chwili kliknięcia — owijamy więc pola instancji.
@@ -2059,6 +2064,50 @@
         return wynik;
       };
     };
+    var kluczWizyty = function (w) {
+      var t = String(w.typeOfTerm);
+      // Liczba i jednostka tylko przy „Za”/„Co”, zadania tylko przy 4 — resztę Serum czyści.
+      if (t === '1' || t === '2') return t + '|' + (w.valueUnit == null ? '' : w.valueUnit) + '|' + (w.timeUnit == null ? '' : w.timeUnit);
+      return t === '4' ? t + '|' + (w.tasks || '') : t;
+    };
+    var owinWizytySzablonu = function (ip) {
+      var oryg = ip.templateControlVisitIPOM;
+      ip.templateControlVisitIPOM = function (wizyty) {
+        var form = document.getElementById('formIPOM');
+        var niezapisane = [];
+        var lista = wizyty;
+        var powtorzone = 0;
+        try {
+          var wiersze = form ? form.querySelectorAll('tr.x-ipomControlVisitRow') : [];
+          for (var i = 0; i < wiersze.length; i++) {
+            var idIpom = wiersze[i].querySelector('.x-ipomControlVisitIdIpom');
+            var idWizyty = wiersze[i].querySelector('.x-ipomControlVisitIdVisit');
+            if (idIpom && idWizyty && !idIpom.value && !idWizyty.value) niezapisane.push(wiersze[i]);
+          }
+          if (wizyty && wizyty.length > 1) {
+            var byly = {};
+            lista = [];
+            for (var j = 0; j < wizyty.length; j++) {
+              var k = kluczWizyty(wizyty[j]);
+              if (byly[k] === 1) { powtorzone++; continue; }
+              byly[k] = 1;
+              lista.push(wizyty[j]);
+            }
+          }
+        } catch (e) {
+          niezapisane = [];
+          lista = wizyty;
+          powtorzone = 0;
+          zglos('templateControlVisitIPOM: wyjątek ' + (e && e.message || e));
+        }
+        var wynik = oryg.call(this, lista);
+        for (var n = 0; n < niezapisane.length; n++) niezapisane[n].remove();
+        if (niezapisane.length) ip.processListPatternAtts('.x-ipomControlVisitList', '.x-ipomControlVisitRow');
+        zglos('wizyty kontrolne z szablonu/kopii: ' + (lista ? lista.length : 0) +
+          ', pominięte powtórzenia: ' + powtorzone + ', usunięte niezapisane wiersze: ' + niezapisane.length);
+        return wynik;
+      };
+    };
     window.__serumUiIpomTerminy = function () {
       var ip = window.ser && window.ser.ipom;
       if (!ip || typeof ip.createNewRowIcd9 !== 'function' || typeof ip.createNewRowControlVisit !== 'function') {
@@ -2068,6 +2117,8 @@
       ip.__serumUiTerminy = true;
       owin(ip, 'createNewRowIcd9', 'x-ipomExaminationOrder', '2', 'Najszybciej jak to możliwe');
       owin(ip, 'createNewRowControlVisit', 'x-ipomControlVisit', '3', 'Po wykonaniu zleconych badań');
+      if (typeof ip.templateControlVisitIPOM === 'function' && typeof ip.processListPatternAtts === 'function') owinWizytySzablonu(ip);
+      else zglos('brak ser.ipom.templateControlVisitIPOM/processListPatternAtts — powtórzone wizyty z szablonu bez obsługi');
       return 'OK';
     };
   }
