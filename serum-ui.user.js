@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Serum — automatyzacja (zbiorczy)
 // @namespace    local.serum-ui
-// @version      3.207.0
+// @version      3.208.0
 // @updateURL    https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
 // @downloadURL  https://raw.githubusercontent.com/MikolajQ/userscripty/main/serum-ui.user.js
-// @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Wklej ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, przyciski własnych szablonów obok „Szablony”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, ponowne logowanie po błędzie 404 serwera przy logowaniu (odliczanie, najwyżej 3 próby), sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
+// @description  WYNIKI OPERACJI, SMS (kody wysłanych eDokumentów nad „eDok (SMS)”: zielony wysłany / pomarańczowy w kolejce / czerwony błąd, dymek tylko przy wejściu do kolejki i przy błędzie), Podpisz e-receptę, eZLA OSTRZEŻENIE (przerwa między zwolnieniami) auto Wyślij, Powód edycji, „Roboczy” zapisuje bez zamykania wizyty, Podpisz (podpis elektroniczny: PIN + Zapamiętaj), LUX MED, login, auto Wizyty (EDM), klik wiersz→Edytuj, klik wiersz historii pola→Wstaw, klik wiersz zlecenia laboratoryjnego→Edytuj, klik wiersz w LEKI PRZEPISANE→Wybierz (zaznaczony wiersz na zielono), klik wiersz szablonu IPOM→Wstaw, toast, mini paginacja obok Filtruj, Historia wizyt wczytywana w tle + Rozwiń, auto kod ICD-9 wg uwag z terminarza, ACR wyliczany z albuminy i kreatyniny w moczu, gdy laboratorium nie podało go samo, HOMA-IR z glukozy i insuliny na czczo (przycisk „Wklej ostatnie wyniki”, Ctrl+V i środkowy przycisk), auto OK dialogi, IPOM (etykieta w nagłówku wizyty, stratyfikacja „stabilny”, wizyta kontrolna i rozpoznania z wywiadu ogólnego w nowej karcie, badania „Najszybciej jak to możliwe”, wizyty „Po wykonaniu zleconych badań”, przyciski własnych szablonów obok „Szablony”, szablony wizyty B/T/Id/I/M pod „Szablon”, po podpisie DANE WIZYTY), „Zapisz i drukuj” w zleceniu laboratoryjnym (2 strony na poziomej kartce A4), „Porada kompleksowa” przy własnym IPOM-ie z dziś, przekierowanie z błędu 404 i ze strony „Sesja wygasła”, ponowne logowanie po błędzie 404 serwera przy logowaniu (odliczanie, najwyżej 3 próby), sprzątanie przyklejonych nagłówków Serum (płynne przewijanie) (dawniej 3 osobne skrypty — połączone dla wydajności, jeden wspólny obserwator DOM zamiast kilku)
 // @match        https://*.serum.com.pl/*
 // @grant        GM_registerMenuCommand
 // @grant        GM_getValue
@@ -26,7 +26,7 @@
   // menu „Pokaż log debug”) od razu pokaże, czy to wciąż ten sam, „żywy”
   // egzemplarz skryptu, czy strona się w międzyczasie przeładowała.
   const SCRIPT_BOOT_AT = Date.now();
-  const SCRIPT_VERSION = '3.207.0';
+  const SCRIPT_VERSION = '3.208.0';
 
   // =====================================================================
   // MODUŁ: „Sesja wygasła - rozpocznij od nowa” (/serum-web/no-session)
@@ -515,6 +515,7 @@
     'serum-ui-sms-kody',
     'serum-ui-talia-szacunek',
     'serum-ui-ipom-szablony',
+    'serum-ui-wiz-szablony',
   ]);
 
   // Mutacje, które NIGDY nie interesują żadnego modułu — czysty szum.
@@ -2728,6 +2729,167 @@
       }
     }
     dbg('modIpomKarta: ' + (idIpom ? 'edycja' : 'nowa') + ' — ' + (zrobione.join(', ') || 'nic do uzupełnienia'));
+  }
+
+  // --- DANE WIZYTY: szablony jednym kliknięciem pod „Szablon” (3.208) ---
+  // Dane: wizyta-szablony-diag 31.12.2026 (~/serum-audyt, struktura/edycja-wizyty.md):
+  //  - „Szablon” = a.a_akc[href="javascript:wizb_f_szablony_html()"] w td.td_wiznow_gora; kod okna
+  //    doładowuje uf_ajax_js("wizyta_biezaca_szablony_js", …), lista „Moje szablony” to
+  //    uf_ajax("ap_wizyty_nowe_szablony.biezaca_szablony_lista", …) → HTML z table.wiersz;
+  //  - pozycje szablonu = 5 checkboxów name="wizbsz<id>" z treścią w alt; „Dołącz” =
+  //    wizbsz_wstaw_szablon('wizbsz<id>', 'dolacz'): teksty dopisuje na końcu pól, kody ICD-10
+  //    wpisuje w miejsce rozpoznań 1–6 (także przy „Dołącz”), na końcu uf_schowaj_div().
+  // Tu to samo bez okna: świeża lista przy kliknięciu, checkboxy szablonu na chwilę do ukrytego
+  // div-a, wywołanie funkcji Serum z wyłączonym uf_schowaj_div — inaczej zamknęłaby wizytę.
+  const WIZ_SZABLONY_ID = 'serum-ui-wiz-szablony';
+  const WIZ_SZABLONY = [
+    ['B', 'Badanie neurologiczne'],
+    ['T', 'Badanie tarczycy'],
+    ['Id', 'Infekcja dziecko'],
+    ['I', 'Infekcja wirusowa'],
+    ['M', 'Zalecenia metaboliczne'],
+  ];
+
+  function wizSzablonyStronie() {
+    if (window.__serumUiWizSzablon) return;
+    var zglos = function (tekst) {
+      try { document.dispatchEvent(new CustomEvent('serum-wiz-szablon', { detail: tekst })); } catch (e) {}
+    };
+    var norm = function (t) { return String(t || '').replace(/\s+/g, ' ').trim(); };
+    var wartosc = function (id) { return (document.getElementById(id) || {}).value || ''; };
+    var trwa = null; // { nazwa, form, pacjent, kontakt, straz }
+
+    var dolacz = function (rTxt, z) {
+      if (!z.form.isConnected || document.getElementById('id_form_wizyta') !== z.form ||
+          wartosc('wiz_e_pacjent_w') !== z.pacjent || wartosc('hid_idkontaktu') !== z.kontakt) return 'B|w międzyczasie zmieniła się wizyta — nic nie dodano';
+      var t = document.createElement('template');
+      t.innerHTML = rTxt;
+      var linki = t.content.querySelectorAll('a[onclick^="wizbsz_wstaw_szablon("]');
+      var dokladne = [], zaczyna = [];
+      for (var i = 0; i < linki.length; i++) {
+        var m = /^wizbsz_wstaw_szablon\('(wizbsz\d+)', 'dolacz'\)/.exec(linki[i].getAttribute('onclick'));
+        var w = m && linki[i].closest('tr');
+        if (!w || !w.cells[1]) continue;
+        var n = norm(w.cells[1].textContent);
+        if (n === z.nazwa) dokladne.push({ grupa: m[1], nazwa: n });
+        else if (n.indexOf(z.nazwa + ' ') === 0) zaczyna.push({ grupa: m[1], nazwa: n });
+      }
+      var pas = dokladne.length ? dokladne : zaczyna;
+      if (!pas.length) return 'B|nie ma szablonu „' + z.nazwa + '” w „Moje szablony”';
+      if (pas.length > 1) return 'B|kilka szablonów pasuje do „' + z.nazwa + '” — wybierz w oknie „Szablon”';
+      var grupa = pas[0].grupa;
+      if (document.getElementsByName(grupa).length) return 'B|okno szablonów jest otwarte — nic nie dodano';
+      var schowek = document.createElement('div');
+      schowek.style.display = 'none';
+      var pola = t.content.querySelectorAll('input[name="' + grupa + '"]');
+      if (pola.length !== 5 || pola[4].id !== grupa + '_icd10_w') return 'B|nieznana budowa szablonu — użyj okna „Szablon”';
+      for (var j = 0; j < pola.length; j++) schowek.appendChild(document.importNode(pola[j], true));
+      var kody = pola[4].alt.split('|');
+      var zmiany = [];
+      for (var k = 0; k < 6; k++) {
+        var stary = norm(wartosc('wizb_rozpoznanie_' + (k + 1) + '_t'));
+        if (kody[k] && stary && stary !== kody[k]) zmiany.push(stary + ' → ' + kody[k]);
+      }
+      var oryg = window.uf_schowaj_div;
+      document.body.appendChild(schowek);
+      try {
+        window.uf_schowaj_div = function () {};
+        window.wizbsz_wstaw_szablon(grupa, 'dolacz');
+      } finally {
+        window.uf_schowaj_div = oryg;
+        schowek.remove();
+      }
+      return (zmiany.length ? 'Z|' : 'O|') + 'dołączono „' + pas[0].nazwa + '”' + (zmiany.length ? '; zmienione rozpoznanie: ' + zmiany.join(', ') : '');
+    };
+
+    var koniec = function (z, wynik) {
+      if (trwa !== z) return;
+      clearTimeout(z.straz);
+      trwa = null;
+      zglos(wynik);
+    };
+    // Callbacki uf_ajax_js / uf_ajax (Serum woła je przez eval tekstu).
+    window.__serumUiWizSzablonJs = function () {
+      var z = trwa;
+      if (!z) return;
+      if (typeof window.wizbsz_wstaw_szablon !== 'function') { koniec(z, 'B|Serum nie wczytało obsługi szablonów'); return; }
+      window.uf_ajax('ap_wizyty_nowe_szablony.biezaca_szablony_lista', z.dane + '[[2000]]1[[2001]]20[[2002]]20[[2003]]10',
+        'window.__serumUiWizSzablonLista(rTxt,' + z.nr + ')');
+    };
+    window.__serumUiWizSzablonLista = function (rTxt, nr) {
+      var z = trwa;
+      if (!z || z.nr !== nr) return; // spóźniona odpowiedź
+      var wynik;
+      try { wynik = dolacz(String(rTxt), z); } catch (e) { wynik = 'B|wyjątek ' + (e && e.message || e); }
+      koniec(z, wynik);
+    };
+    var nr = 0;
+    window.__serumUiWizSzablon = function (nazwa) {
+      if (trwa) return 'trwa poprzednie';
+      var form = document.getElementById('id_form_wizyta');
+      var os = /"ap_wizyty_nowe_szablony\.biezaca_szablony_js"[\s\S]*\[\[302\]\](\d+)/.exec(String(window.wizb_f_szablony_html));
+      if (!form || !os || typeof window.uf_ajax !== 'function' || typeof window.uf_ajax_js !== 'function' || typeof window.uf_pobierz_par !== 'function') return 'nieznany kod Serum — użyj okna „Szablon”';
+      var par = function (n) { return '[[' + n + ']]' + window.uf_pobierz_par('dm_wejsciowe_parametry', n); };
+      var z = { nr: ++nr, nazwa: nazwa, form: form, pacjent: wartosc('wiz_e_pacjent_w'), kontakt: wartosc('hid_idkontaktu') };
+      z.dane = 'p=DEF2]]2' + par(242) + par(253) + '[[302]]' + os[1] + par(733);
+      z.straz = setTimeout(function () { koniec(z, 'B|Serum nie odpowiedziało w 15 s — nic nie dodano'); }, 15000);
+      trwa = z;
+      window.uf_ajax_js('wizyta_biezaca_szablony_js', 'ap_wizyty_nowe_szablony.biezaca_szablony_js', z.dane, 'window.__serumUiWizSzablonJs()');
+      return 'OK';
+    };
+  }
+
+  wstrzyknijDoStrony(wizSzablonyStronie);
+
+  function wizSzablonToast(tekst, tlo, durationMs) {
+    const opcje = { durationMs };
+    if (tlo) opcje.tlo = tlo;
+    const kotwica = document.getElementById(WIZ_SZABLONY_ID)?.firstElementChild;
+    if (kotwica?.getClientRects().length) opcje.anchorRect = kotwica.getBoundingClientRect();
+    showToast(tekst.charAt(0).toUpperCase() + tekst.slice(1), opcje);
+  }
+
+  // „O|…” dołączono, „Z|…” dołączono i zastąpiono rozpoznanie, „B|…” błąd.
+  document.addEventListener('serum-wiz-szablon', (e) => {
+    const s = String(e.detail || '');
+    const tekst = s.slice(2);
+    dbg('modWizSzablony: ' + tekst);
+    if (s.startsWith('B|')) wizSzablonToast('Szablon: ' + tekst, '#c62828', 6000);
+    else if (s.startsWith('Z|')) wizSzablonToast(tekst, '#b26a00', 6000);
+    else wizSzablonToast(tekst, '', 2000);
+  });
+
+  function modWizSzablony() {
+    const sekcja = document.getElementById('id_divcalosc');
+    if (!sekcja || document.getElementById(WIZ_SZABLONY_ID)) return;
+    const szablon = sekcja.querySelector('td.td_wiznow_gora > a.a_akc[href="javascript:wizb_f_szablony_html()"]');
+    if (!szablon) return;
+    // Zerowy znacznik przed „Szablon”, przyciski absolutnie pod nim — układ strony bez zmian.
+    const span = document.createElement('span');
+    span.id = WIZ_SZABLONY_ID;
+    span.style.cssText = 'position:relative;display:inline-block;width:0;height:0;';
+    const rzad = document.createElement('span');
+    rzad.style.cssText = 'position:absolute;left:0;top:11px;white-space:nowrap;z-index:1;';
+    for (const [litera, nazwa] of WIZ_SZABLONY) {
+      const a = document.createElement('a');
+      a.className = 'a_akc';
+      a.style.cssText = 'display:inline-block;box-sizing:border-box;min-width:23px;margin:0 3px 0 0;padding:1px 5px;font-size:13px;line-height:17px;text-align:center;cursor:pointer;';
+      a.textContent = litera;
+      a.title = 'Dołącz szablon „' + nazwa + '”';
+      a.addEventListener('click', (e) => {
+        e.preventDefault();
+        if (e.detail > 1) return; // drugi klik dwukliku nie dopisuje ponownie
+        const uw = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+        let w;
+        try { w = typeof uw.__serumUiWizSzablon === 'function' ? uw.__serumUiWizSzablon(nazwa) : 'brak kodu strony'; }
+        catch (err) { w = 'wyjątek: ' + (err?.message || err); }
+        dbg('modWizSzablony: klik ' + litera + ' — ' + w);
+        if (w !== 'OK' && w !== 'trwa poprzednie') wizSzablonToast('Szablon: ' + w, '#c62828', 6000);
+      });
+      rzad.appendChild(a);
+    }
+    span.appendChild(rzad);
+    szablon.before(span);
   }
 
   // --- LOGOWANIE DO PUE (auto-PIN przy eZLA) ---
@@ -8316,6 +8478,7 @@
     ['modPodpiszERecepte', modPodpiszERecepte],
     ['modPodpiszIpom', modPodpiszIpom],
     ['modIpomKarta', modIpomKarta],
+    ['modWizSzablony', modWizSzablony],
     ['modIpomEtykieta', modIpomEtykieta],
     ['modIpomPorada', modIpomPorada],
     ['modEzlaPue', modEzlaPue],
@@ -8460,6 +8623,7 @@
     'modLabWierszEdytuj',
     'modIpomWierszEdytuj',
     'modIpomKarta',
+    'modWizSzablony',
     'modIpomEtykieta',
     'modIpomPorada',
     'modSmsKody',
